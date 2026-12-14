@@ -454,8 +454,10 @@ async function createInvite() {
   createButton.disabled = false;
   if (!response.ok) { $('#invite-result').textContent = data.error || 'Не удалось создать приглашение.'; return; }
   const link = 'https://t.me/astrologNm_bot?start=compat_' + data.token;
-  $('#invite-result').innerHTML = '<p>Отправьте ссылку второму человеку:</p><input readonly value="' + escapeHtml(link) + '"><button class="secondary-button" id="share-invite">Поделиться ↗</button>';
-  $('#share-invite').addEventListener('click', async () => { try { if (navigator.share) await navigator.share({url:link}); else { await navigator.clipboard.writeText(link); $('#share-invite').textContent = 'Ссылка скопирована'; } } catch {} });
+  const shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent('Приглашаю сравнить совместимость. Открой ссылку и выбери, согласиться или отказаться.');
+  $('#invite-result').innerHTML = '<p>Отправьте приглашение через Telegram:</p><a class="invite-direct-link" href="' + escapeHtml(link) + '">Открыть ссылку на бота ↗</a><button class="secondary-button" id="share-invite" type="button">Отправить в Telegram ↗</button><button class="secondary-button" id="copy-invite" type="button">Скопировать ссылку</button><p class="muted">При отправке через Telegram выберите чат получателя — ссылка будет вставлена в сообщение.</p>';
+  $('#share-invite').addEventListener('click', () => { if (telegram?.openTelegramLink) telegram.openTelegramLink(shareUrl); else location.href = shareUrl; });
+  $('#copy-invite').addEventListener('click', async () => { try { await navigator.clipboard.writeText(link); $('#copy-invite').textContent = 'Ссылка скопирована'; } catch { $('#copy-invite').textContent = 'Не удалось скопировать'; } });
   loadInvitations();
 }
 async function loadInvitations() {
