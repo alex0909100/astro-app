@@ -2,18 +2,20 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0a1a"><title>Astro App — внутренний космос</title>
+  <meta name="theme-color" content="#08251d"><title>ASTROLOG NM — Forest Cosmos</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
-  <div class="stars"></div>
+  <div class="stars" aria-hidden="true"></div>
   <main class="app-shell">
-    <header class="topbar"><div class="brand"><span class="brand-mark">✦</span> ASTRO APP</div><button class="icon-button" id="profile-button">◯</button></header>
+    <header class="topbar"><div class="brand"><span class="brand-mark">☾</span> astrologNm<span class="brand-gold">_bot</span><small>FOREST COSMOS</small></div><button class="icon-button" id="profile-button" aria-label="Профиль">♙</button></header>
     <section id="view-home" class="view">
-      <div class="hero"><p class="eyebrow">ПЕРСОНАЛЬНАЯ КОСМОГРАММА</p><h1>Открой свой<br><span>внутренний космос</span></h1><p class="hero-copy">Астрология и нумерология для осознанных пауз, вопросов и решений.</p></div>
-      <button class="daily-card" id="daily-card" type="button"><div><p class="eyebrow">СЕГОДНЯ</p><h2>Время услышать себя</h2><p id="daily-text">Персональная подсказка появится после построения карты.</p></div><div class="moon">☾</div></button>
-      <section id="form-card" class="card"><div class="section-heading"><span class="step">01</span><h2>Данные рождения</h2></div>
+      <div class="hero"><div class="hero-sky"><div class="hero-wheel" aria-hidden="true"><span>♓︎</span><span>♈︎</span><span>♉︎</span><span>♊︎</span><span>♋︎</span><span>♌︎</span><span>♍︎</span><span>♎︎</span><span>♏︎</span><span>♐︎</span><span>♑︎</span><span>♒︎</span></div><div class="hero-copy-block"><p class="eyebrow">ПЕРСОНАЛЬНАЯ КОСМОГРАММА</p><h1 id="home-greeting">Привет!</h1><p class="hero-copy">Открой подсказки Вселенной<br>для важных решений</p></div><div class="hero-horizon"></div></div><button class="primary-button hero-cta" id="hero-chart-button" type="button">✧ &nbsp; Построить натальную карту <span>→</span></button></div>
+      <div class="quick-grid"><button type="button" class="quick-card" data-open="chart"><span class="quick-icon">◎</span><strong>Натальная<br>карта</strong></button><button type="button" class="quick-card" data-open="destiny"><span class="quick-icon">◇</span><strong>Матрица<br>судьбы</strong></button><button type="button" class="quick-card" data-open="tarot"><span class="quick-icon">▤</span><strong>Таро<br>расклады</strong></button><button type="button" class="quick-card" data-open="compatibility"><span class="quick-icon">♡</span><strong>Совместимость<br><small>анализ пары</small></strong></button></div>
+      <button class="daily-card" id="daily-card" type="button"><div><p class="eyebrow">ПРОГНОЗ НА СЕГОДНЯ</p><h2>Ваш ориентир на день</h2><p id="daily-text">Персональный прогноз появится после построения карты.</p></div><span class="daily-arrow">›</span></button>
+      <section id="form-card" class="card"><div class="section-heading"><span class="step">✦</span><h2>Данные рождения</h2></div>
         <form id="birth-form"><label>Полное имя<input name="fullName" placeholder="Для числа имени"></label><label>Дата рождения<input name="birthDate" type="date" required></label><label>Время рождения <small>необязательно</small><input name="birthTime" type="time"></label><label>Город рождения<input name="placeName" placeholder="Например, Москва" required></label><button class="primary-button" type="submit">Построить карту <span>→</span></button></form>
         <p class="hint">Для точного времени понадобится часовой пояс города.</p>
       </section>
@@ -26,7 +28,8 @@
     <section id="view-tarot" class="view hidden"></section>
     <section id="view-lunar" class="view hidden"></section>
     <section id="view-journal" class="view hidden"></section>
-    <nav class="bottom-nav"><button class="active" data-view="home"><span>⌂</span>Главная</button><button data-view="daily"><span>☼</span>Сегодня</button><button data-view="chart"><span>◈</span>Карта</button><button data-view="numbers"><span>✧</span>Числа</button><button data-view="destiny"><span>◇</span>Матрица</button><button data-view="lunar"><span>☾</span>Луна</button><button data-view="journal"><span>✎</span>Дневник</button><button data-view="tarot"><span>✦</span>Таро</button><button data-view="profile"><span>♙</span>Профиль</button></nav>
+    <nav class="bottom-nav" aria-label="Основная навигация"><button class="active" data-view="home"><span>⌂</span>Главная</button><button data-view="explore"><span>◈</span>Разборы</button><button data-view="daily"><span>☼</span>Сегодня</button><button data-view="lunar"><span>☾</span>Луна</button><button data-view="profile"><span>♙</span>Профиль</button></nav>
+    <div id="explore-sheet" class="explore-sheet hidden"><div class="explore-panel"><div class="section-heading"><h2>Разборы и практики</h2><button id="explore-close" type="button" aria-label="Закрыть">×</button></div><div class="explore-links"><button data-open="chart">◎ Натальная карта</button><button data-open="destiny">◇ Матрица судьбы</button><button data-open="numbers">✧ Числа</button><button data-open="tarot">▤ Таро</button><button data-open="journal">✎ Дневник</button><button data-open="compatibility">♡ Совместимость</button></div></div></div>
   </main>
   <script src="/app.js"></script>
 </body>

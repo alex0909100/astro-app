@@ -5,6 +5,10 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => 
 const telegram = window.Telegram?.WebApp;
 telegram?.ready();
 telegram?.expand();
+telegram?.setHeaderColor?.('#08251d');
+telegram?.setBackgroundColor?.('#08251d');
+const telegramName = telegram?.initDataUnsafe?.user?.first_name;
+$("#home-greeting").textContent = telegramName ? `Привет, ${telegramName}!` : "Привет!";
 if (telegram?.initData) {
   apiFetch("/api/access").then((response) => response.json()).then((access) => {
     if (access.subscription) {
@@ -15,7 +19,15 @@ if (telegram?.initData) {
   }).catch(() => {});
 }
 
-document.querySelectorAll(".bottom-nav button").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
+document.querySelectorAll(".bottom-nav button").forEach((button) => button.addEventListener("click", () => button.dataset.view === "explore" ? toggleExplore() : showView(button.dataset.view)));
+document.querySelectorAll("[data-open]").forEach((button) => button.addEventListener("click", () => {
+  $("#explore-sheet").classList.add("hidden");
+  if (button.dataset.open === "compatibility") { showView("profile"); requestAnimationFrame(() => $("#compat-date")?.scrollIntoView({behavior:"smooth", block:"center"})); }
+  else showView(button.dataset.open);
+}));
+$("#explore-close").addEventListener("click", () => $("#explore-sheet").classList.add("hidden"));
+$("#explore-sheet").addEventListener("click", (event) => { if (event.target.id === "explore-sheet") toggleExplore(); });
+$("#hero-chart-button").addEventListener("click", () => { if (state.chart) showView("chart"); else $("#form-card").scrollIntoView({behavior:"smooth", block:"start"}); });
 $("#profile-button").addEventListener("click", () => showView("profile"));
 $("#daily-card").addEventListener("click", () => showView("daily"));
 $("#birth-form").addEventListener("submit", async (event) => {
@@ -42,12 +54,15 @@ $("#birth-form").addEventListener("submit", async (event) => {
 });
 
 function showView(view) {
+  $("#explore-sheet").classList.add("hidden");
   document.querySelectorAll(".view").forEach((item) => item.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
-  document.querySelectorAll(".bottom-nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
+  document.querySelectorAll(".bottom-nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === view || (button.dataset.view === "explore" && ["chart","numbers","destiny","tarot","journal"].includes(view))));
   if (view === "daily") renderDaily(); if (view === "chart") { renderChart(); renderElements(); } if (view === "numbers") renderNumbers(); if (view === "destiny") renderDestiny(); if (view === "lunar") renderLunar(); if (view === "journal") renderJournal(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
   window.scrollTo({top: 0, behavior: "smooth"});
 }
+
+function toggleExplore() { $("#explore-sheet").classList.toggle("hidden"); }
 
 function renderElements() {
   if (!state.chart?.planets?.length) return;
@@ -66,7 +81,7 @@ async function renderLunar() {
     const response = await fetch(`/api/lunar?date=${encodeURIComponent(lunarDate)}`);
     if (!response.ok) throw new Error('Не удалось получить лунные данные');
     const data = await response.json();
-    target.querySelector('.lunar-panel').innerHTML = `<div class="lunar-date"><button type="button" data-shift="-1" aria-label="Предыдущий день">←</button><strong>${escapeHtml(new Date(lunarDate + 'T12:00:00').toLocaleDateString('ru-RU', {day:'numeric', month:'long', year:'numeric'}))}</strong><button type="button" data-shift="1" aria-label="Следующий день">→</button></div><div class="lunar-orb">☾</div><h3>${escapeHtml(data.phase)}</h3><p>${escapeHtml(data.lunarDay)}-й лунный день · Луна в знаке ${escapeHtml(data.moonSign)} · ${escapeHtml(data.moonDegree)}°</p><p>Освещённость около ${escapeHtml(data.illumination)}%</p><p class="lunar-reflection">${escapeHtml(data.reflection)}<br>${escapeHtml(data.dayPrompt)}</p><small>Положение рассчитано на ${escapeHtml(data.calculationTime)}. Фаза и освещённость приблизительные.</small>`;
+    target.querySelector('.lunar-panel').innerHTML = `<div class="lunar-scene"><div class="lunar-moon ${/Растущ|Первая/.test(data.phase) ? 'waxing' : 'waning'}" style="--moon-light:${Number(data.illumination) / 100}" aria-hidden="true"></div></div><div class="lunar-date"><button type="button" data-shift="-1" aria-label="Предыдущий день">←</button><strong>${escapeHtml(new Date(lunarDate + 'T12:00:00').toLocaleDateString('ru-RU', {day:'numeric', month:'long', year:'numeric'}))}</strong><button type="button" data-shift="1" aria-label="Следующий день">→</button></div><div class="lunar-period"><div class="lunar-phase-icon">☾</div><div><h3>${escapeHtml(data.phase)}</h3><p>${escapeHtml(data.lunarDay)}-й лунный день · Луна в знаке ${escapeHtml(data.moonSign)}</p><p>Освещённость около ${escapeHtml(data.illumination)}% · ${escapeHtml(data.moonDegree)}°</p></div></div><div class="lunar-advice"><div class="lunar-good"><h3>✓ Благоприятно</h3><p>${escapeHtml(data.reflection)}</p><p>${escapeHtml(data.dayPrompt)}</p></div><div class="lunar-caution"><h3>× Не рекомендуется</h3><p>Принимать важные решения только на основании фазы Луны.</p></div></div><small>Положение рассчитано на ${escapeHtml(data.calculationTime)}. Фаза и освещённость приблизительные.</small>`;
     target.querySelectorAll('[data-shift]').forEach(button => button.addEventListener('click', () => {
       const date = new Date(lunarDate + 'T12:00:00');
       date.setDate(date.getDate() + Number(button.dataset.shift));
@@ -156,6 +171,17 @@ async function loadDailyForecast() {
   }
 }
 
+function renderNatalWheel(chart) {
+  const signs = ["♈︎","♉︎","♊︎","♋︎","♌︎","♍︎","♎︎","♏︎","♐︎","♑︎","♒︎","♓︎"];
+  const point = (angle, radius) => { const radians = (angle - 90) * Math.PI / 180; return [180 + Math.cos(radians) * radius, 180 + Math.sin(radians) * radius]; };
+  const spokes = signs.map((_, index) => { const [x,y] = point(index*30, 147); const [x2,y2] = point(index*30, 104); return `<line x1="${x}" y1="${y}" x2="${x2}" y2="${y2}"/>`; }).join("");
+  const labels = signs.map((sign, index) => { const [x,y] = point(index*30+15, 127); return `<text x="${x}" y="${y+7}" text-anchor="middle">${sign}</text>`; }).join("");
+  const planets = chart.planets.map((planet, index) => { const [x,y] = point(planet.longitude, 83 - (index%3)*7); return `<g class="natal-planet"><circle cx="${x}" cy="${y}" r="7"/><text x="${x}" y="${y-12}" text-anchor="middle">${escapeHtml(planet.name.slice(0,2))}</text></g>`; }).join("");
+  const byName = Object.fromEntries(chart.planets.map((planet) => [planet.name, planet]));
+  const aspects = chart.aspects.map((aspect) => { const a=byName[aspect.first], b=byName[aspect.second]; if (!a || !b) return ""; const [x1,y1]=point(a.longitude,78), [x2,y2]=point(b.longitude,78); return `<line class="natal-aspect" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`; }).join("");
+  return `<svg class="natal-wheel" viewBox="0 0 360 360" role="img" aria-label="Натальная карта: знаки, планеты и рассчитанные аспекты"><circle class="natal-ring" cx="180" cy="180" r="158"/><circle class="natal-ring" cx="180" cy="180" r="104"/><circle class="natal-inner" cx="180" cy="180" r="55"/><g class="natal-spokes">${spokes}</g><g class="natal-signs">${labels}</g><g>${aspects}</g>${planets}<text class="natal-center" x="180" y="186" text-anchor="middle">✦</text></svg>`;
+}
+
 function renderChart() {
   const target = $("#view-chart");
   if (!state.chart) { target.innerHTML = `<div class="empty card"><h2>Карта ещё не построена</h2><p>Заполните данные рождения на главной.</p><button class="primary-button" onclick="showView('home')">К форме рождения</button></div>`; return; }
@@ -166,6 +192,17 @@ function renderChart() {
   const actions = (state.chart.practicalActions || []).map((action) => `<li>${escapeHtml(action)}</li>`).join("");
   const detailedAspects = (state.chart.interpretationAspects || []).map((aspect) => `<article class="interpretation-section"><h3>${escapeHtml(aspect.title)}</h3><p>${escapeHtml(aspect.text)}</p></article>`).join("");
   target.innerHTML = `<div class="result-header"><p class="eyebrow">ВАША КАРТА ГОТОВА</p><h2>${escapeHtml(state.chart.zodiac)} <span>·</span> ${escapeHtml(state.chart.place)}</h2><p>${escapeHtml(state.chart.birthDate)} · ${escapeHtml(state.chart.birthTime)}${state.chart.houses ? ` · система домов ${escapeHtml(state.chart.houses.system)}` : ' · без домов и Асцендента'}</p></div><div class="chart-wheel"><div class="wheel-orbit"><div class="wheel-core">✦<small>${state.chart.zodiac}</small></div></div></div><div class="card guide-card"><div class="section-heading"><span class="step">КАК ЧИТАТЬ</span><h2>Карта простыми словами</h2></div><p><b>Планета</b> — какая жизненная сила проявляется. <b>Знак</b> — каким способом она проявляется. <b>Дом</b> — в какой сфере жизни это заметнее всего. Нажмите на любую планету, чтобы открыть расшифровку.</p></div><div class="card detailed-report"><div class="section-heading"><span class="step">01</span><h2>Ваш персональный разбор</h2></div><p class="report-lead">${state.chart.timeKnown ? 'Каждый вывод опирается на планету, знак и дом.' : 'Без времени рождения показаны только доступные расчёты.'}</p>${sections}<div class="actions-box"><h3>Что попробовать на практике</h3><ol>${actions}</ol></div></div><div class="card"><div class="section-heading"><span class="step">02</span><h2>Планеты и знаки</h2></div>${planets}</div>${state.chart.timeKnown ? `<div class="card"><div class="section-heading"><span class="step">03</span><h2>Аспекты</h2></div>${aspects}${detailedAspects}<p class="explain-text">Аспект показывает, как две жизненные темы взаимодействуют.</p></div>` : ''}${lockedBlock()}<div class="disclaimer">${state.chart.disclaimer}</div>`;
+  target.querySelector('.chart-wheel').innerHTML = renderNatalWheel(state.chart);
+  target.querySelector('.detailed-report').classList.add('hidden');
+  target.querySelector('.chart-wheel').insertAdjacentHTML('beforebegin', '<div class="chart-tabs"><button type="button" class="active" data-chart-tab="map">Карта</button><button type="button" data-chart-tab="reading">Разбор</button><button type="button" data-chart-tab="planets">Планеты</button></div>');
+  target.querySelectorAll('[data-chart-tab]').forEach((button) => button.addEventListener('click', () => {
+    target.querySelectorAll('[data-chart-tab]').forEach(item => item.classList.toggle('active', item === button));
+    const tab = button.dataset.chartTab;
+    target.querySelector('.chart-wheel').classList.toggle('hidden', tab !== 'map');
+    target.querySelector('.guide-card').classList.toggle('hidden', tab !== 'map');
+    target.querySelector('.detailed-report').classList.toggle('hidden', tab !== 'reading');
+    target.querySelectorAll('.planet-details').forEach(item => item.closest('.card')?.classList.toggle('hidden', tab === 'reading'));
+  }));
   target.insertAdjacentHTML('beforeend', `<div class="card"><div class="section-heading"><span class="step">ВОПРОС</span><h2>Спросить свою карту</h2></div><textarea id="chart-question" maxlength="500" rows="3" placeholder="Что помогает мне находить опору?"></textarea><button class="primary-button" id="ask-chart">Получить ответ</button><div id="chart-answer"></div></div><button class="secondary-button" id="share-card">Создать карточку для публикации ↗</button>`);
   $('#ask-chart').addEventListener('click', askChart);
   $('#share-card').addEventListener('click', shareImageCard);
@@ -185,10 +222,10 @@ async function shareImageCard() {
   if (!state.chart) return;
   const canvas = document.createElement('canvas'); canvas.width = 1080; canvas.height = 1350;
   const ctx = canvas.getContext('2d');
-  const gradient = ctx.createLinearGradient(0, 0, 1080, 1350); gradient.addColorStop(0, '#0b0a1a'); gradient.addColorStop(1, '#3a2160');
+  const gradient = ctx.createLinearGradient(0, 0, 1080, 1350); gradient.addColorStop(0, '#08251d'); gradient.addColorStop(1, '#1b5440');
   ctx.fillStyle = gradient; ctx.fillRect(0, 0, 1080, 1350);
   ctx.strokeStyle = '#d4af37'; ctx.lineWidth = 3; ctx.strokeRect(70, 70, 940, 1210);
-  ctx.textAlign = 'center'; ctx.fillStyle = '#d4af37'; ctx.font = '44px Georgia'; ctx.fillText('✦  ASTRO APP  ✦', 540, 240);
+  ctx.textAlign = 'center'; ctx.fillStyle = '#e5c777'; ctx.font = '44px Georgia'; ctx.fillText('☾  ASTROLOG NM  ✦', 540, 240);
   ctx.fillStyle = '#f8f5ff'; ctx.font = '76px Georgia'; ctx.fillText(state.chart.zodiac, 540, 610);
   ctx.font = '38px Georgia'; ctx.fillText(`Число пути ${state.chart.lifePath}`, 540, 700);
   ctx.fillStyle = '#aaa4c5'; ctx.font = '25px sans-serif'; ctx.fillText('Карта для размышления · без личных данных', 540, 1120);
