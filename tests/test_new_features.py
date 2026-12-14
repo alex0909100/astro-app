@@ -86,6 +86,42 @@ class NewFeatureTests(unittest.TestCase):
         self.assertIn("score", result)
         status, listing = self.request("/api/invitations", 101)
         self.assertEqual(listing["invitations"][0]["status"], "accepted")
+        self.assertEqual(listing["invitations"][0]["result"]["score"], result["score"])
+        self.assertTrue(listing["invitations"][0]["acceptedAt"])
+        status, replay = self.request("/api/invitations/accept", 202, {"token": token, "birthDate": "1992-02-02", "consent": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(replay, result)
+        status, _ = self.request("/api/invitations/accept", 303, {"token": token, "birthDate": "1992-02-02", "consent": True})
+        self.assertEqual(status, 400)
+
+    def test_invitation_open_and_decline_are_visible_to_both_profiles(self):
+        data = app.read_data()
+        data["users"]["101"] = {"firstName": "Алексей", "chart": {"birthDate": "1990-01-01"}}
+        data["users"]["202"] = {"firstName": "Мария"}
+        app.write_data(data)
+        status, created = self.request("/api/invitations", 101, {})
+        self.assertEqual(status, 200)
+        token = created["token"]
+        status, _ = self.request("/api/invitations/open", payload={"token": token, "userId": "202"})
+        self.assertEqual(status, 400)
+        status, opened = self.request("/api/invitations/open", payload={"token": token, "userId": "202"}, extra_headers={"X-Bot-Token": os.environ["BOT_TOKEN"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(opened["senderName"], "Алексей")
+        status, reopened = self.request("/api/invitations/open", 202, {"token": token})
+        self.assertEqual(status, 200)
+        self.assertEqual(reopened["senderName"], "Алексей")
+        status, _ = self.request("/api/invitations/open", 303, {"token": token})
+        self.assertEqual(status, 400)
+        status, incoming = self.request("/api/invitations", 202)
+        self.assertEqual(incoming["invitations"][0]["direction"], "incoming")
+        self.assertEqual(incoming["invitations"][0]["otherName"], "Алексей")
+        status, declined = self.request("/api/invitations/decline", 202, {"token": token})
+        self.assertEqual(status, 200)
+        self.assertEqual(declined["status"], "declined")
+        status, outgoing = self.request("/api/invitations", 101)
+        self.assertEqual(outgoing["invitations"][0]["direction"], "outgoing")
+        self.assertEqual(outgoing["invitations"][0]["otherName"], "Мария")
+        self.assertEqual(outgoing["invitations"][0]["status"], "declined")
 
     def test_preferences_are_bound_to_telegram_user(self):
         status, saved = self.request("/api/preferences", 101, {"topics": ["отношения"], "hour": 8, "frequency": "weekly", "timezone": "Europe/Moscow"})

@@ -3,6 +3,14 @@ localStorage.setItem("astroUserId", state.userId);
 const $ = (selector) => document.querySelector(selector);
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char]));
 const telegram = window.Telegram?.WebApp;
+const telegramUserId = telegram?.initDataUnsafe?.user?.id ? String(telegram.initDataUnsafe.user.id) : null;
+if (telegramUserId && state.chart?.userId && state.chart.userId !== telegramUserId) {
+  state.chart = null; state.subscription = null;
+  localStorage.removeItem('astroChart'); localStorage.removeItem('astroSubscription');
+}
+if (telegramUserId) { state.userId = telegramUserId; localStorage.setItem('astroUserId', state.userId); }
+const rawInviteParam = new URLSearchParams(location.search).get('invite') || telegram?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('tgWebAppStartParam') || new URLSearchParams(location.search).get('startapp') || '';
+let inviteToken = /^[A-Za-z0-9_-]{10,100}$/.test(rawInviteParam) ? rawInviteParam : /^compat_([A-Za-z0-9_-]{10,100})$/.exec(rawInviteParam)?.[1] || null;
 telegram?.ready();
 telegram?.expand();
 telegram?.setHeaderColor?.('#08251d');
@@ -49,22 +57,59 @@ $("#birth-form").addEventListener("submit", async (event) => {
       localStorage.setItem("astroUserId", state.userId);
     }
     localStorage.setItem("astroChart", JSON.stringify(state.chart));
-    await track("chart_created"); renderChart(); showView("chart");
+    await track("chart_created"); renderChart(); showView(inviteToken ? "invite" : "chart");
   } catch (error) { alert(error.message); } finally { button.disabled = false; button.innerHTML = "Построить карту <span>→</span>"; }
 });
 
 function showView(view) {
+  if (view !== 'profile' && invitationRefreshTimer) { clearInterval(invitationRefreshTimer); invitationRefreshTimer = null; }
   $("#explore-sheet").classList.add("hidden");
   document.querySelectorAll(".view").forEach((item) => item.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
   document.querySelectorAll(".bottom-nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === view || (button.dataset.view === "explore" && ["chart","numbers","destiny","tarot","journal"].includes(view))));
-  if (view === "daily") renderDaily(); if (view === "chart") { renderChart(); renderElements(); } if (view === "numbers") renderNumbers(); if (view === "destiny") renderDestiny(); if (view === "lunar") renderLunar(); if (view === "journal") renderJournal(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
+  if (view === "daily") renderDaily(); if (view === "chart") { renderChart(); renderElements(); } if (view === "numbers") renderNumbers(); if (view === "destiny") renderDestiny(); if (view === "lunar") renderLunar(); if (view === "journal") renderJournal(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile(); if (view === "invite") renderInvite();
   window.scrollTo({top: 0, behavior: "auto"});
 }
 
 function toggleExplore() { $("#explore-sheet").classList.toggle("hidden"); }
 function addSectionBack(target) { const heading=target.querySelector('.result-header'); if (!heading) return; heading.insertAdjacentHTML('afterbegin','<button type="button" class="section-back" aria-label="На главную">←</button>'); heading.querySelector('.section-back').addEventListener('click', () => showView('home')); }
 function signIn(sign) { return ({Овен:'Овне',Телец:'Тельце',Близнецы:'Близнецах',Рак:'Раке',Лев:'Льве',Дева:'Деве',Весы:'Весах',Скорпион:'Скорпионе',Стрелец:'Стрельце',Козерог:'Козероге',Водолей:'Водолее',Рыбы:'Рыбах'})[sign] || sign; }
+function renderInvite() {
+  const target = $('#view-invite');
+  const birthDate = state.chart?.birthDate || '';
+  target.innerHTML = `<div class="result-header"><p class="eyebrow">ПРИГЛАШЕНИЕ</p><h2>Совместимость пары</h2><p>Сравнение по датам рождения с вашего согласия</p></div><div class="card invite-card"><h3 id="invite-heading">Загружаем приглашение…</h3><p>Вы можете согласиться на сравнение или отказаться. Для сравнения нужна только дата рождения; полную натальную карту строить не требуется.</p><form id="invite-form" hidden><label>Ваша дата рождения<input id="invite-date" type="date" value="${escapeHtml(birthDate)}" required></label><label class="invite-consent"><input id="invite-consent" type="checkbox" required><span>Согласен(на) передать результат сравнения пригласившему человеку</span></label><button class="primary-button" type="submit">Согласиться и сравнить →</button></form><button class="secondary-button invite-decline" id="decline-invite" type="button" hidden>Отказаться</button><div id="invite-result" role="status" aria-live="polite"></div></div>`;
+  addSectionBack(target);
+  if (!inviteToken) { $('#invite-form').hidden = true; $('#invite-result').textContent = 'Ссылка на приглашение не найдена. Откройте её заново из сообщения.'; return; }
+  if (!telegram?.initData) { $('#invite-heading').textContent = 'Откройте приглашение в Telegram'; $('#invite-result').innerHTML = `<p>Для подтверждения сначала перейдите в бот.</p><a class="secondary-button invite-open" href="https://t.me/astrologNm_bot?start=compat_${inviteToken}">Открыть бота</a>`; return; }
+  apiFetch('/api/invitations/open', {method:'POST', body:JSON.stringify({token:inviteToken})}).then(async response => {
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Приглашение недоступно.');
+    if (!$('#view-invite').classList.contains('hidden')) {
+      $('#invite-heading').textContent = `${data.senderName} приглашает вас сравнить совместимость`;
+      if (data.status === 'accepted') { $('#invite-result').textContent = `Приглашение принято. Совместимость: ${data.result.score}%. ${data.result.summary}`; return; }
+      if (data.status === 'declined') { $('#invite-result').textContent = 'Вы отказались от этого приглашения.'; return; }
+      $('#invite-form').hidden = false; $('#decline-invite').hidden = false;
+    }
+  }).catch(error => { if ($('#invite-result')) { $('#invite-heading').textContent = 'Не удалось открыть приглашение'; $('#invite-result').textContent = error.message; } });
+  $('#decline-invite').addEventListener('click', async () => {
+    const button = $('#decline-invite'); button.disabled = true;
+    try { const response = await apiFetch('/api/invitations/decline', {method:'POST', body:JSON.stringify({token:inviteToken})}); const data=await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось отказаться.'); $('#invite-form').hidden = true; button.hidden = true; $('#invite-result').textContent = 'Вы отказались. Отправитель увидит этот статус в своём профиле.'; }
+    catch(error) { $('#invite-result').textContent = error.message; button.disabled = false; }
+  });
+  $('#invite-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true; $('#invite-result').textContent = 'Сравниваем карты…';
+    try {
+      const response = await apiFetch('/api/invitations/accept', {method:'POST', body:JSON.stringify({token:inviteToken, birthDate:$('#invite-date').value, consent:$('#invite-consent').checked})});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Не удалось принять приглашение.');
+      $('#invite-form').hidden = true; $('#decline-invite').hidden = true;
+      $('#invite-result').innerHTML = `<div class="compat-result"><strong>${escapeHtml(data.score)}%</strong><p>${escapeHtml(data.summary)}</p><small>${escapeHtml(data.disclaimer)}</small><p>Результат сохранён и доступен человеку, который отправил приглашение.</p><button class="secondary-button" type="button" id="invite-home">На главную</button></div>`;
+      $('#invite-home').addEventListener('click', () => showView('home'));
+    } catch (error) { $('#invite-result').textContent = error.message; button.disabled = false; }
+  });
+}
 
 function renderElements() {
   if (!state.chart?.planets?.length) return;
@@ -374,12 +419,19 @@ function renderProfile() {
 function renderExtraProfile() {
   const box = document.createElement('div');
   box.className = 'card';
-  box.innerHTML = '<h2>Настройки уведомлений</h2><label>Темы (можно выбрать несколько)<select id="notification-topic" multiple size="4"><option value="общий">Общий</option><option value="отношения">Отношения</option><option value="работа">Работа</option><option value="самочувствие">Самочувствие</option></select></label><label>Час<input id="notification-hour" type="number" min="0" max="23" value="9"></label><label>Часовой пояс<input id="notification-timezone" value="Europe/Moscow"></label><label>Частота<select id="notification-frequency"><option value="off">Выключены</option><option value="daily">Ежедневно</option><option value="weekly">Раз в неделю</option></select></label><button class="secondary-button" id="save-preferences">Сохранить</button><h2>Совместимость по приглашению</h2><p>Второй человек сам укажет дату рождения и даст согласие.</p><button class="secondary-button" id="create-invite">Создать приглашение</button><div id="invite-result"></div><div id="invite-list"></div>';
+  box.innerHTML = '<h2>Настройки уведомлений</h2><label>Темы (можно выбрать несколько)<select id="notification-topic" multiple size="4"><option value="общий">Общий</option><option value="отношения">Отношения</option><option value="работа">Работа</option><option value="самочувствие">Самочувствие</option></select></label><label>Час<input id="notification-hour" type="number" min="0" max="23" value="9"></label><label>Часовой пояс<input id="notification-timezone" value="Europe/Moscow"></label><label>Частота<select id="notification-frequency"><option value="off">Выключены</option><option value="daily">Ежедневно</option><option value="weekly">Раз в неделю</option></select></label><button class="secondary-button" id="save-preferences">Сохранить</button>';
+  const inviteBox = document.createElement('section');
+  inviteBox.className = 'card';
+  inviteBox.innerHTML = '<h2>Совместимость по приглашению</h2><p>Приглашение сначала открывается в боте. Второй человек сам решает, согласиться или отказаться.</p><button class="secondary-button" id="create-invite">Создать приглашение</button><div id="invite-result"></div><div id="invite-list"></div>';
+  $('#compat-button').closest('.card').insertAdjacentElement('afterend', inviteBox);
   $('#view-profile').append(box);
   $('#save-preferences').addEventListener('click', savePreferences);
   $('#create-invite').addEventListener('click', createInvite);
-  loadPreferences(); loadInvitations(); acceptInviteIfPresent();
+  loadPreferences(); loadInvitations();
+  if (invitationRefreshTimer) clearInterval(invitationRefreshTimer);
+  invitationRefreshTimer = telegram?.initData ? setInterval(() => { if (!$('#view-profile').classList.contains('hidden')) loadInvitations(); }, 15000) : null;
 }
+let invitationRefreshTimer = null;
 async function loadPreferences() {
   if (!telegram?.initData) return;
   const response = await apiFetch('/api/preferences'); if (!response.ok) return;
@@ -395,28 +447,34 @@ async function savePreferences() {
 }
 async function createInvite() {
   if (!telegram?.initData) return alert('Откройте приложение в Telegram.');
-  const response = await apiFetch('/api/invitations', {method:'POST', body:'{}'});
-  const data = await response.json(); if (!response.ok) return alert(data.error);
-  const link = 'https://t.me/astrologNm_bot?startapp=compat_' + data.token;
+  const createButton = $('#create-invite'); createButton.disabled = true;
+  let response, data;
+  try { response = await apiFetch('/api/invitations', {method:'POST', body:'{}'}); data = await response.json(); }
+  catch { $('#invite-result').textContent = 'Не удалось создать приглашение. Проверьте соединение.'; createButton.disabled = false; return; }
+  createButton.disabled = false;
+  if (!response.ok) { $('#invite-result').textContent = data.error || 'Не удалось создать приглашение.'; return; }
+  const link = 'https://t.me/astrologNm_bot?start=compat_' + data.token;
   $('#invite-result').innerHTML = '<p>Отправьте ссылку второму человеку:</p><input readonly value="' + escapeHtml(link) + '"><button class="secondary-button" id="share-invite">Поделиться ↗</button>';
-  $('#share-invite').addEventListener('click', async () => { if (navigator.share) await navigator.share({url:link}); else await navigator.clipboard.writeText(link); });
+  $('#share-invite').addEventListener('click', async () => { try { if (navigator.share) await navigator.share({url:link}); else { await navigator.clipboard.writeText(link); $('#share-invite').textContent = 'Ссылка скопирована'; } } catch {} });
   loadInvitations();
 }
 async function loadInvitations() {
   if (!telegram?.initData) return;
-  const response = await apiFetch('/api/invitations'); if (!response.ok) return;
-  const data = await response.json();
-  $('#invite-list').innerHTML = data.invitations.map(item => '<p>' + escapeHtml(item.status === 'accepted' ? 'Совместимость: ' + item.result.score + '%' : 'Ожидаем ответ по приглашению') + '</p>').join('');
-}
-function acceptInviteIfPresent() {
-  const start = telegram?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('startapp') || '';
-  if (!start.startsWith('compat_') || !telegram?.initData) return;
-  const token = start.slice(7);
-  $('#invite-result').innerHTML = '<p>Вас пригласили сравнить совместимость. Дата будет использована только для этого расчёта.</p><label>Дата рождения<input id="invite-date" type="date"></label><label><input id="invite-consent" type="checkbox"> Я согласен(на) поделиться результатом</label><button class="primary-button" id="accept-invite">Сравнить</button>';
-  $('#accept-invite').addEventListener('click', async () => {
-    const response = await apiFetch('/api/invitations/accept', {method:'POST', body:JSON.stringify({token, birthDate:$('#invite-date').value, consent:$('#invite-consent').checked})});
-    const data = await response.json(); $('#invite-result').textContent = response.ok ? 'Совместимость: ' + data.score + '%. ' + data.summary : data.error;
-  });
+  const target = $('#invite-list'); if (!target) return;
+  try {
+    const response = await apiFetch('/api/invitations');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Не удалось обновить приглашения.');
+    if (!$('#invite-list')) return;
+    const incoming = data.invitations.filter(item => item.direction === 'incoming');
+    const outgoing = data.invitations.filter(item => item.direction === 'outgoing');
+    const statusText = item => item.status === 'accepted' ? `Принято · ${item.result.score}%` : item.status === 'declined' ? 'Отказ' : 'Ожидает решения';
+    const row = item => `<div class="invite-status ${item.status === 'accepted' ? 'accepted' : ''}"><strong>${escapeHtml(item.otherName)} · ${escapeHtml(statusText(item))}</strong>${item.result ? `<p>${escapeHtml(item.result.summary)}</p>` : ''}${item.direction === 'incoming' && item.status === 'pending' ? `<div class="invite-actions"><button type="button" data-invite-accept="${escapeHtml(item.token)}">Согласиться</button><button type="button" data-invite-decline="${escapeHtml(item.token)}">Отказаться</button></div>` : ''}</div>`;
+    target.innerHTML = `<h3>Кто пригласил вас</h3>${incoming.length ? incoming.slice(0, 10).map(row).join('') : '<p class="muted">Входящих приглашений пока нет.</p>'}<h3>Кого пригласили вы</h3>${outgoing.length ? outgoing.slice(0, 10).map(row).join('') : '<p class="muted">Исходящих приглашений пока нет.</p>'}<button class="secondary-button" type="button" id="refresh-invites">Обновить статус</button>`;
+    target.querySelectorAll('[data-invite-accept]').forEach(button => button.addEventListener('click', () => { inviteToken = button.dataset.inviteAccept; showView('invite'); }));
+    target.querySelectorAll('[data-invite-decline]').forEach(button => button.addEventListener('click', async () => { button.disabled = true; const response=await apiFetch('/api/invitations/decline', {method:'POST', body:JSON.stringify({token:button.dataset.inviteDecline})}); if (response.ok) loadInvitations(); else { button.disabled = false; target.insertAdjacentHTML('afterbegin', `<p role="alert">${escapeHtml((await response.json()).error || 'Не удалось отказаться.')}</p>`); } }));
+    $('#refresh-invites').addEventListener('click', loadInvitations);
+  } catch (error) { if ($('#invite-list')) target.textContent = error.message; }
 }
 async function sendFeedback() { const field = $("#feedback-message"); const message = field.value.trim(); if (!message) return alert("Введите сообщение."); const response = await apiFetch("/api/feedback", {method:"POST", body:JSON.stringify({message})}); const data = await response.json(); if (!response.ok) return alert(data.error || "Не удалось отправить сообщение."); field.value = ""; alert("Сообщение отправлено администратору."); }
 
@@ -454,4 +512,4 @@ async function deleteData() { if (!confirm("Удалить все данные �
 async function track(name) { apiFetch("/api/analytics", {method: "POST", body: JSON.stringify({name, userId: state.userId})}).catch(() => {}); }
 function apiFetch(url, options = {}) { options.headers = {...options.headers, "Content-Type": "application/json"}; if (telegram?.initData) options.headers["X-Telegram-Init-Data"] = telegram.initData; return fetch(url, options); }
 if (state.chart) { $("#daily-text").textContent = "Ваша карта готова — загляните в раздел «Карта»."; }
-if ((telegram?.initDataUnsafe?.start_param || '').startsWith('compat_')) showView('profile');
+if (inviteToken) showView('invite');

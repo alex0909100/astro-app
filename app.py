@@ -1054,7 +1054,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"topics": prefs.get("topics", ["общий"]), "hour": prefs.get("hour", 9), "frequency": prefs.get("frequency", "off"), "timezone": prefs.get("timezone", "Europe/Moscow")})
         elif path == "/api/invitations":
             member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
-            invitations = [dict(token=token, status=record["status"], result=record.get("result")) for token, record in read_data().get("invitations", {}).items() if record["ownerId"] == str(member["id"])]
+            data = read_data()
+            invitations = []
+            for token, record in data.get("invitations", {}).items():
+                recipient_id = record.get("recipientId") or record.get("acceptedBy")
+                is_owner = record["ownerId"] == str(member["id"])
+                if not is_owner and recipient_id != str(member["id"]):
+                    continue
+                other_id = recipient_id if is_owner else record["ownerId"]
+                other = data.get("users", {}).get(str(other_id), {})
+                other_name = other.get("firstName") or ("@" + other["username"] if other.get("username") else "Пользователь Telegram") if other_id else "Ссылка ещё не открыта"
+                invitations.append(dict(token=token, status=record["status"], result=record.get("result"), createdAt=record.get("createdAt"), acceptedAt=record.get("acceptedAt"), direction="outgoing" if is_owner else "incoming", otherName=other_name))
+            invitations.sort(key=lambda item: item.get("createdAt") or "", reverse=True)
             self.send_json(200, {"invitations": invitations})
         elif path == "/api/access":
             telegram_user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
@@ -1253,6 +1264,27 @@ class Handler(BaseHTTPRequestHandler):
                 data.setdefault("invitations", {})[token] = {"ownerId": str(member["id"]), "createdAt": datetime.now(timezone.utc).isoformat(), "status": "pending"}
                 write_data(data)
                 self.send_json(200, {"token": token})
+            elif path == "/api/invitations/open":
+                bot_token = os.getenv("BOT_TOKEN", "")
+                if bot_token and hmac.compare_digest(self.headers.get("X-Bot-Token", ""), bot_token):
+                    member = {"id": str(payload.get("userId", ""))}
+                    if not member["id"].isdigit(): raise ValueError("Некорректный пользователь")
+                else:
+                    member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                token = str(payload.get("token", ""))
+                data = read_data()
+                invite = data.get("invitations", {}).get(token)
+                if not invite or invite["ownerId"] == str(member["id"]): raise ValueError("Приглашение недоступно")
+                recipient_id = invite.get("recipientId") or invite.get("acceptedBy")
+                if recipient_id and recipient_id != str(member["id"]): raise ValueError("Приглашение адресовано другому человеку")
+                if invite["status"] == "pending" and datetime.fromisoformat(invite["createdAt"]) < datetime.now(timezone.utc) - timedelta(days=7): raise ValueError("Срок приглашения истёк")
+                if not recipient_id:
+                    invite["recipientId"] = str(member["id"])
+                    invite["openedAt"] = datetime.now(timezone.utc).isoformat()
+                    write_data(data)
+                sender = data.get("users", {}).get(invite["ownerId"], {})
+                sender_name = sender.get("firstName") or ("@" + sender["username"] if sender.get("username") else "Пользователь Telegram")
+                self.send_json(200, {"status": invite["status"], "senderName": sender_name, "result": invite.get("result")})
             elif path == "/api/invitations/accept":
                 member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
                 if payload.get("consent") is not True: raise ValueError("Необходимо согласие второго человека")
@@ -1260,14 +1292,33 @@ class Handler(BaseHTTPRequestHandler):
                 token = str(payload.get("token", ""))
                 data = read_data()
                 invite = data.get("invitations", {}).get(token)
+                if invite and invite.get("status") == "accepted" and invite.get("acceptedBy") == str(member["id"]):
+                    self.send_json(200, invite["result"])
+                    return
                 if not invite or invite["status"] != "pending" or invite["ownerId"] == str(member["id"]): raise ValueError("Приглашение недоступно")
+                if invite.get("recipientId") and invite["recipientId"] != str(member["id"]): raise ValueError("Приглашение адресовано другому человеку")
                 if datetime.fromisoformat(invite["createdAt"]) < datetime.now(timezone.utc) - timedelta(days=7): raise ValueError("Срок приглашения истёк")
-                first = data["users"][invite["ownerId"]]["chart"]
+                first = data.get("users", {}).get(invite["ownerId"], {}).get("chart", {})
+                if not first.get("birthDate"): raise ValueError("Карта пригласившего недоступна")
                 invite["result"] = compatibility({"birthDate": first["birthDate"]}, {"birthDate": second_date.isoformat()})
                 invite["status"] = "accepted"
                 invite["acceptedBy"] = str(member["id"])
+                invite["recipientId"] = str(member["id"])
+                invite["acceptedAt"] = datetime.now(timezone.utc).isoformat()
                 write_data(data)
                 self.send_json(200, invite["result"])
+            elif path == "/api/invitations/decline":
+                member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                data = read_data()
+                invite = data.get("invitations", {}).get(str(payload.get("token", "")))
+                if not invite or invite["ownerId"] == str(member["id"]): raise ValueError("Приглашение недоступно")
+                if invite.get("recipientId") and invite["recipientId"] != str(member["id"]): raise ValueError("Приглашение адресовано другому человеку")
+                if invite["status"] not in ("pending", "declined"): raise ValueError("Приглашение уже принято")
+                invite["recipientId"] = str(member["id"])
+                invite["status"] = "declined"
+                invite.setdefault("declinedAt", datetime.now(timezone.utc).isoformat())
+                write_data(data)
+                self.send_json(200, {"status": "declined"})
             elif path == "/api/journal":
                 user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
                 mood = str(payload.get("mood", "")).strip()[:40]

@@ -9,13 +9,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramNetworkError
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, CommandObject
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -66,9 +68,36 @@ async def register_bot_user(message: Message) -> None:
         pass
 
 
+def open_bot_invitation(user_id: int, token: str) -> dict:
+    request = urllib.request.Request(
+        f"{APP_API_URL}/api/invitations/open",
+        data=json.dumps({"userId": str(user_id), "token": token}).encode(),
+        headers={"Content-Type": "application/json", "X-Bot-Token": os.environ.get("BOT_TOKEN", "")},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read())
+
+
 @router.message(CommandStart())
-async def start(message: Message) -> None:
+async def start(message: Message, command: CommandObject) -> None:
     await register_bot_user(message)
+    match = re.fullmatch(r"compat_([A-Za-z0-9_-]{10,100})", command.args or "")
+    if match:
+        try:
+            invitation = await asyncio.to_thread(open_bot_invitation, message.from_user.id, match.group(1))
+        except (OSError, ValueError, urllib.error.HTTPError):
+            await message.answer("Приглашение недоступно или срок ссылки истёк.")
+            return
+        separator = "&" if "?" in WEB_APP_URL else "?"
+        invite_url = f"{WEB_APP_URL}{separator}invite={match.group(1)}"
+        await message.answer(
+            f"{invitation['senderName']} отправил(а) вам приглашение на сравнение совместимости. "
+            "Откройте карточку, чтобы увидеть отправителя и решить, согласиться или отказаться.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Открыть приглашение", web_app=WebAppInfo(url=invite_url))
+            ]]),
+        )
+        return
     await message.answer(
         "Добро пожаловать в Astro App ✦\n"
         "Постройте карту рождения, изучите числа и получите подсказки для саморефлексии.",
