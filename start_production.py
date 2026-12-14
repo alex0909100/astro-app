@@ -24,10 +24,11 @@ if __name__ == "__main__":
     if app.poll() is not None:
         raise SystemExit("Web application failed to start")
 
-    bot = subprocess.Popen([sys.executable, "bot.py"], env=env)
+    bot = None if env.get("SKIP_BOT") == "1" else subprocess.Popen([sys.executable, "bot.py"], env=env)
 
     def shutdown(_signal: int, _frame: object) -> None:
-        stop_process(bot)
+        if bot is not None:
+            stop_process(bot)
         stop_process(app)
         raise SystemExit(0)
 
@@ -36,9 +37,10 @@ if __name__ == "__main__":
 
     while True:
         if app.poll() is not None:
-            stop_process(bot)
+            if bot is not None:
+                stop_process(bot)
             raise SystemExit("Web application stopped unexpectedly")
-        if bot.poll() is not None:
+        if bot is not None and bot.poll() is not None:
             # Telegram polling can be interrupted by transient network errors.
             # Keep the public Mini App alive and restart only the bot process.
             bot = subprocess.Popen([sys.executable, "bot.py"], env=env)

@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
+import storage
 
 try:
     import swisseph as swe
@@ -470,6 +471,8 @@ def tarot_spread(payload: dict) -> dict:
 
 
 def read_data() -> dict:
+    if storage.configured():
+        return storage.read()
     with DATA_LOCK:
         if not DATA_FILE.exists():
             return {"users": {}, "interpretations": {}, "events": []}
@@ -477,6 +480,9 @@ def read_data() -> dict:
 
 
 def write_data(data: dict) -> None:
+    if storage.configured():
+        storage.write(data)
+        return
     with DATA_LOCK:
         DATA_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -1509,6 +1515,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    storage.initialize(DATA_FILE)
     port = int(os.getenv("PORT", "8000"))
     print(f"Astro App running at http://127.0.0.1:{port}")
     host = os.getenv("HOST", "127.0.0.1")
