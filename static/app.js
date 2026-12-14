@@ -45,8 +45,26 @@ function showView(view) {
   document.querySelectorAll(".view").forEach((item) => item.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
   document.querySelectorAll(".bottom-nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  if (view === "daily") renderDaily(); if (view === "chart") renderChart(); if (view === "numbers") renderNumbers(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
+  if (view === "daily") renderDaily(); if (view === "chart") renderChart(); if (view === "numbers") renderNumbers(); if (view === "lunar") renderLunar(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
   window.scrollTo({top: 0, behavior: "smooth"});
+}
+
+let lunarDate = new Date().toLocaleDateString('sv-SE');
+async function renderLunar() {
+  const target = $('#view-lunar');
+  target.innerHTML = `<div class="result-header"><p class="eyebrow">ЛУННЫЙ КАЛЕНДАРЬ</p><h2>Ритм Луны</h2><p>Фаза и знак Луны на выбранную дату</p></div><div class="card lunar-panel">Загружаем данные…</div><div class="disclaimer">Вся информация носит развлекательный характер и не является профессиональной консультацией.</div>`;
+  try {
+    const response = await fetch(`/api/lunar?date=${encodeURIComponent(lunarDate)}`);
+    if (!response.ok) throw new Error('Не удалось получить лунные данные');
+    const data = await response.json();
+    target.querySelector('.lunar-panel').innerHTML = `<div class="lunar-date"><button type="button" data-shift="-1" aria-label="Предыдущий день">←</button><strong>${escapeHtml(new Date(lunarDate + 'T12:00:00').toLocaleDateString('ru-RU', {day:'numeric', month:'long', year:'numeric'}))}</strong><button type="button" data-shift="1" aria-label="Следующий день">→</button></div><div class="lunar-orb">☾</div><h3>${escapeHtml(data.phase)}</h3><p>Луна в знаке ${escapeHtml(data.moonSign)} · ${escapeHtml(data.moonDegree)}°</p><p>Освещённость около ${escapeHtml(data.illumination)}%</p><small>Положение рассчитано на ${escapeHtml(data.calculationTime)}. Фаза и освещённость приблизительные.</small>`;
+    target.querySelectorAll('[data-shift]').forEach(button => button.addEventListener('click', () => {
+      const date = new Date(lunarDate + 'T12:00:00');
+      date.setDate(date.getDate() + Number(button.dataset.shift));
+      lunarDate = date.toLocaleDateString('sv-SE');
+      renderLunar();
+    }));
+  } catch (error) { target.querySelector('.lunar-panel').textContent = error.message; }
 }
 
 function renderDaily() {

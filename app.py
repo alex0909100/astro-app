@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import mimetypes
 import os
 import random
@@ -91,6 +92,29 @@ ASPECT_MEANINGS = {
     "оппозиция": "Требуется баланс между двумя полюсами и умение учитывать как себя, так и другого.",
 }
 TAROT_DISCLAIMER = "Карты Таро — инструмент для размышления, а не окончательный приговор. Всё в ваших руках."
+LUNAR_SIGNS = ["Овен", "Телец", "Близнецы", "Рак", "Лев", "Дева", "Весы", "Скорпион", "Стрелец", "Козерог", "Водолей", "Рыбы"]
+LUNAR_PHASES = ["Новолуние", "Растущий серп", "Первая четверть", "Растущая Луна", "Полнолуние", "Убывающая Луна", "Последняя четверть", "Убывающий серп"]
+
+
+def lunar_calendar_day(day: date) -> dict:
+    """Geocentric Moon data at 12:00 UTC; phase and illumination are approximate."""
+    if swe is None:
+        raise ValueError("Лунный календарь временно недоступен: не установлены эфемериды")
+    jd = swe.julday(day.year, day.month, day.day, 12.0)
+    moon, _ = swe.calc_ut(jd, swe.MOON)
+    sun, _ = swe.calc_ut(jd, swe.SUN)
+    angle = (moon[0] - sun[0]) % 360
+    index = int((angle + 22.5) // 45) % 8
+    return {
+        "date": day.isoformat(),
+        "phase": LUNAR_PHASES[index],
+        "illumination": round((1 - math.cos(math.radians(angle))) * 50),
+        "moonSign": LUNAR_SIGNS[int(moon[0] % 360 // 30)],
+        "moonDegree": round(moon[0] % 30, 1),
+        "phaseAngle": round(angle, 1),
+        "calculationTime": "12:00 UTC",
+        "disclaimer": DISCLAIMER,
+    }
 TAROT_TOPICS = [
     {"id": "feelings", "title": "Отношения · чувства партнёра", "question": "Что партнёр чувствует ко мне и какова истинная динамика между нами?"},
     {"id": "future_relationship", "title": "Перспектива отношений", "question": "К чему приведут эти отношения и как они будут развиваться?"},
@@ -803,6 +827,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config":
             yandex_ready = bool((os.getenv("YANDEX_API_KEY") or os.getenv("YANDEXGPT_API_KEY")) and os.getenv("YANDEX_FOLDER_ID"))
             self.send_json(200, {"telegram": bool(os.getenv("BOT_TOKEN")), "ai": yandex_ready, "aiProvider": "YandexGPT" if yandex_ready else None, "stars": bool(os.getenv("BOT_TOKEN"))})
+        elif path == "/api/lunar":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            requested = query.get("date", [date.today().isoformat()])[0]
+            self.send_json(200, lunar_calendar_day(date.fromisoformat(requested)))
         elif path == "/api/access":
             telegram_user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
             admin = is_admin_telegram_user(telegram_user)
