@@ -19,7 +19,6 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    LabeledPrice,
     Message,
     PreCheckoutQuery,
     BotCommand,
@@ -91,15 +90,26 @@ async def admin(message: Message) -> None:
 @router.message(F.text == "/subscribe")
 async def subscribe(message: Message, bot: Bot) -> None:
     await register_bot_user(message)
-    await bot.send_invoice(
-        chat_id=message.chat.id,
-        title="Astro App · месяц",
-        description="Персональные прогнозы, совместимость и ежедневные подсказки.",
-        payload=f"subscription:monthly:{message.from_user.id}",
-        currency="XTR",
-        prices=[LabeledPrice(label="Месячная подписка", amount=MONTHLY_STARS)],
-        subscription_period=2592000,
-    )
+    def create_link() -> str:
+        request = urllib.request.Request(
+            f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/createInvoiceLink",
+            data=json.dumps({
+                "title": "Astro App · месяц",
+                "description": "Персональные прогнозы, совместимость и ежедневные подсказки.",
+                "payload": f"subscription:monthly:{message.from_user.id}",
+                "currency": "XTR",
+                "prices": [{"label": "Месячная подписка", "amount": MONTHLY_STARS}],
+                "subscription_period": 2592000,
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            result = json.loads(response.read())
+        if not result.get("ok"):
+            raise ValueError("Не удалось создать счёт Stars")
+        return result["result"]
+    link = await asyncio.to_thread(create_link)
+    await message.answer("Подписка на 30 дней ✦", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Оплатить Stars", url=link)]]))
 
 
 @router.pre_checkout_query()
