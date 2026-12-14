@@ -45,7 +45,7 @@ function showView(view) {
   document.querySelectorAll(".view").forEach((item) => item.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
   document.querySelectorAll(".bottom-nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  if (view === "daily") renderDaily(); if (view === "chart") { renderChart(); renderElements(); } if (view === "numbers") renderNumbers(); if (view === "lunar") renderLunar(); if (view === "journal") renderJournal(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
+  if (view === "daily") renderDaily(); if (view === "chart") { renderChart(); renderElements(); } if (view === "numbers") renderNumbers(); if (view === "destiny") renderDestiny(); if (view === "lunar") renderLunar(); if (view === "journal") renderJournal(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
   window.scrollTo({top: 0, behavior: "smooth"});
 }
 
@@ -204,6 +204,49 @@ function renderNumbers() {
   const meanings = Object.entries(chart?.numberMeanings || {}).map(([key, item]) => `<details class="meaning-row"><summary><b>${item.title}</b><span>+</span></summary><p>${item.text}</p></details>`).join("");
   $("#view-numbers").innerHTML = chart ? `<div class="result-header"><p class="eyebrow">НУМЕРОЛОГИЯ</p><h2>Ваши ключи</h2><p>Дата ${chart.birthDate}${chart.nameNumber ? ` · ${escapeHtml(chart.place)}` : ""}</p></div><div id="ai-numerology" class="card ai-card"><div class="section-heading"><span class="step">СИГНАЛЫ КОСМОСА</span><h2>Готовим нумерологический разбор…</h2></div></div><div class="stats-grid"><article class="stat-card accent"><small>ЧИСЛО ЖИЗНЕННОГО ПУТИ</small><strong>${chart.lifePath}</strong><p>Главный вектор опыта</p></article><article class="stat-card"><small>ЧИСЛО ДУШИ</small><strong>${chart.soulNumber}</strong><p>Внутренняя мотивация</p></article></div>${chart.nameNumber ? `<div class="card"><div class="section-heading"><span class="step">ИМЯ</span><h2>Число имени</h2></div><div class="big-number">${chart.nameNumber}</div><p>Звучание имени раскрывает способ проявления себя.</p></div>` : ""}<div class="card"><div class="section-heading"><span class="step">МАТРИЦА</span><h2>Квадрат Пифагора</h2></div><p class="explain-text">Количество цифр показывает, насколько заметно качество числа в дате. Ноль означает, что качество раскрывается через осознанную практику, а не автоматически.</p><div class="matrix">${Object.entries(chart.matrix).map(([key, value]) => `<div class="matrix-cell"><small>${key}</small><strong>${value || "—"}</strong></div>`).join("")}</div></div><div class="card"><div class="section-heading"><span class="step">СПРАВКА</span><h2>Что означает каждая цифра</h2></div>${meanings}</div><div class="disclaimer">${chart.disclaimer}</div>` : `<div class="empty card"><h2>Откройте свои числа</h2><p>Сначала постройте натальную карту.</p></div>`;
   if (chart) loadAiInterpretation("numerology", "#ai-numerology");
+}
+
+let destinyRequest = 0;
+function renderDestiny() {
+  const target = $("#view-destiny");
+  const birthDate = state.chart?.birthDate || "";
+  target.innerHTML = `<div class="result-header"><p class="eyebrow">22 СТАРШИХ АРКАНА</p><h2>Матрица судьбы</h2><p>Символическая карта по дате рождения</p></div><div class="card"><form id="destiny-form"><label>Дата рождения<input id="destiny-date" type="date" value="${escapeHtml(birthDate)}" required></label><button class="primary-button" type="submit">Построить матрицу <span>◇</span></button></form><p class="hint">Время и место рождения не нужны.</p></div><div id="destiny-result"></div>`;
+  $("#destiny-form").addEventListener("submit", (event) => { event.preventDefault(); loadDestiny($("#destiny-date").value); });
+  if (birthDate) loadDestiny(birthDate);
+}
+
+async function loadDestiny(birthDate) {
+  const requestId = ++destinyRequest;
+  const target = $("#destiny-result");
+  target.innerHTML = `<div class="card">Рассчитываем матрицу…</div>`;
+  try {
+    const response = await fetch(`/api/destiny-matrix?birthDate=${encodeURIComponent(birthDate)}`);
+    const data = await response.json();
+    if (requestId !== destinyRequest) return;
+    if (!response.ok) throw new Error(data.error || "Не удалось построить матрицу.");
+    drawDestiny(data);
+  } catch (error) { if (requestId === destinyRequest) target.innerHTML = `<div class="card" role="alert">${escapeHtml(error.message)}</div>`; }
+}
+
+function drawDestiny(data) {
+  const positions = data.positions;
+  const labels = {A:"День", B:"Месяц", C:"Год", D:"Итог", E:"Центр", F:"Род отца · верх", G:"Род матери · верх", H:"Род отца · низ", I:"Род матери · низ", D1:"Хвост · начало", D2:"Хвост · середина", C1:"Денежный выход", heart:"Сердце", balance:"Баланс", money:"Деньги", sky:"Небо", earth:"Земля", personalPurpose:"Личное", maleLine:"Мужская линия", femaleLine:"Женская линия", socialPurpose:"Социальное", spiritualPurpose:"Духовное", planetaryPurpose:"Планетарное"};
+  const coords = {A:[38,200], B:[200,38], C:[362,200], D:[200,362], E:[200,200], F:[85,85], G:[315,85], H:[315,315], I:[85,315]};
+  for (const key of ["A","B","C","D","F","G","H","I"]) {
+    const [x,y] = coords[key];
+    coords[`${key}1`] = [Math.round(200 + (x-200)*0.38), Math.round(200 + (y-200)*0.38)];
+    coords[`${key}2`] = [Math.round(200 + (x-200)*0.7), Math.round(200 + (y-200)*0.7)];
+  }
+  const line = (points, kind="") => `<polyline points="${points.map((key) => coords[key].join(",")).join(" ")}" class="destiny-line ${kind}"/>`;
+  const nodes = Object.entries(coords).map(([key,[x,y]]) => `<g class="destiny-node ${key === "E" ? "center" : ""}" data-key="${key}" role="button" tabindex="0" aria-label="${escapeHtml(labels[key] || key)}: ${positions[key].number}, ${escapeHtml(positions[key].arcana)}"><circle cx="${x}" cy="${y}" r="${key === "E" ? 23 : key.length === 1 ? 17 : 13}"/><text x="${x}" y="${y+5}" text-anchor="middle">${positions[key].number}</text></g>`).join("");
+  const svg = `<svg class="destiny-map" viewBox="0 0 400 400" aria-label="Схема матрицы судьбы">${line(["A","B","C","D","A"])}${line(["F","G","H","I","F"])}${line(["A","E","C"])}${line(["B","E","D"])}${line(["F","E","H"],"ancestry")}${line(["G","E","I"],"ancestry")}${nodes}</svg>`;
+  const card = (key) => { const p=positions[key]; return `<button type="button" class="destiny-position" data-key="${key}"><small>${escapeHtml(labels[key] || key)}</small><strong>${p.number} · ${escapeHtml(p.arcana)}</strong><span>${escapeHtml(p.theme)}</span></button>`; };
+  const group = (title, keys, description) => `<section class="card"><div class="section-heading"><h2>${title}</h2></div><p class="explain-text">${description}</p><div class="destiny-list">${keys.map(card).join("")}</div></section>`;
+  $("#destiny-result").innerHTML = `<div class="card destiny-diagram"><h2>Ваша схема</h2>${svg}<p class="hint">Нажмите на число, чтобы увидеть расчёт.</p><div id="destiny-detail" class="destiny-detail" aria-live="polite"></div></div>${group("Центральная энергия",["E"],"Главная тема для размышления в этой схеме.")}${group("Основные позиции",data.main.filter((key)=>key!=="E"),"День, месяц, год, итог и диагональный квадрат.")}${group("Таланты и способности",data.talents,"Верхний луч: символические сильные стороны и способы их раскрывать.")}${group("Линия отношений",data.relationships,"Последовательность D1 → сердце → баланс.")}${group("Денежный канал",data.finance,"Последовательность баланс → деньги → C1. Это не финансовый прогноз.")}${group("Кармические задачи",data.karmicTasks,"Нижний луч D1 → D2 → D; темы для самоанализа, не приговор.")}${group("Родовые программы",["F","H","maleLine","G","I","femaleLine"],"Мужская диагональ F–E–H и женская G–E–I. Не описывает реальную историю семьи.")}${group("Предназначение",data.purposes,"Небо, земля и производные направления в выбранной методике.")}<div class="disclaimer">${escapeHtml(data.disclaimer)}<br>Метод: расширенная октаграмма, свёртка суммой цифр. 8 — Справедливость, 11 — Сила.</div>`;
+  const select = (key) => { const p=positions[key]; $("#destiny-detail").innerHTML = `<b>${escapeHtml(labels[key] || key)} · ${p.number} ${escapeHtml(p.arcana)}</b><p>${escapeHtml(p.theme)}. Формула: ${escapeHtml(p.formula)}.</p>`; };
+  $("#destiny-result").onclick = (event) => { const element=event.target.closest("[data-key]"); if (element) select(element.dataset.key); };
+  $("#destiny-result").onkeydown = (event) => { if ((event.key === "Enter" || event.key === " ") && event.target.matches(".destiny-node")) { event.preventDefault(); select(event.target.dataset.key); } };
+  select("E");
 }
 
 function renderTarot() {

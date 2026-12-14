@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 import storage
+import destiny_matrix
 
 try:
     import swisseph as swe
@@ -1012,6 +1013,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config":
             yandex_ready = bool((os.getenv("YANDEX_API_KEY") or os.getenv("YANDEXGPT_API_KEY")) and os.getenv("YANDEX_FOLDER_ID"))
             self.send_json(200, {"telegram": bool(os.getenv("BOT_TOKEN")), "ai": yandex_ready, "aiProvider": "YandexGPT" if yandex_ready else None, "stars": bool(os.getenv("BOT_TOKEN"))})
+        elif path == "/api/destiny-matrix":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            birth_date = query.get("birthDate", [""])[0]
+            try:
+                self.send_json(200, destiny_matrix.calculate(birth_date))
+            except ValueError:
+                self.send_json(400, {"error": "Укажите корректную дату рождения в формате ГГГГ-ММ-ДД."})
         elif path == "/api/lunar":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             requested = query.get("date", [date.today().isoformat()])[0]
