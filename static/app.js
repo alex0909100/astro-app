@@ -90,6 +90,11 @@ async function renderSkyOverview() {
     const eclipses = data.eclipses.map(item => `<li>${escapeHtml(item.atUtc)} · ${escapeHtml(item.kind)}${item.natalSector ? ` · сектор ${escapeHtml(item.natalSector)}` : ''}</li>`).join('');
     const planets = data.solarReturn ? Object.entries(data.solarReturn.planets).map(([name, value]) => `${escapeHtml(name)} ${escapeHtml(value)}°`).join(' · ') : '';
     target.innerHTML = `<h2>События ближайшего года</h2><h3>Лунные события</h3><ul>${events}</ul>${birthDate ? '<p class="hint">Секторы условные, относительно Солнца рождения.</p>' : ''}<h3>Затмения</h3><ul>${eclipses}</ul><p class="hint">Указаны глобальные события; видимость зависит от места.</p><h3>Ретроградные периоды</h3><ul>${retro}</ul>${data.solarReturn ? `<h3>Возвращения</h3><p>Соляр: ${escapeHtml(data.solarReturn.atUtc)}<br>Лунное возвращение: ${escapeHtml(data.lunarReturn.atUtc)}</p><p>${planets}</p><p class="hint">${escapeHtml(data.returnNote)}</p>` : ''}`;
+    target.insertAdjacentHTML('beforeend', '<h3>Дни для отдыха, общения и начинаний</h3><label>Показать<select id="event-topic"><option value="all">Все</option><option value="отдых">Отдых</option><option value="общение">Общение</option><option value="начинания">Начинания</option></select></label><div id="event-days"></div>');
+    const eventResponse = await fetch('/api/events?start=' + encodeURIComponent(lunarDate));
+    const calendar = await eventResponse.json();
+    const showDays = () => { const filter = $('#event-topic').value; $('#event-days').innerHTML = calendar.days.filter(day => filter === 'all' || day.topic === filter).map(day => '<article class="journal-entry"><strong>' + escapeHtml(day.date) + ' · ' + escapeHtml(day.topic) + '</strong><p>' + escapeHtml(day.text) + '</p><small>Основа: ' + escapeHtml(day.basis) + '</small></article>').join(''); };
+    $('#event-topic').addEventListener('change', showDays); showDays();
   } catch (error) { target.textContent = error.message; }
 }
 
@@ -115,8 +120,24 @@ function renderDaily() {
     target.innerHTML = `<div class="empty card"><h2>Ваш прогноз ещё не готов</h2><p>Постройте натальную карту — и получите персональную подсказку от космоса.</p><button class="primary-button" onclick="showView('home')">Указать данные рождения →</button></div>`;
     return;
   }
-  target.innerHTML = `<div class="result-header"><p class="eyebrow">ЕЖЕДНЕВНЫЙ МОДУЛЬ</p><h2>Ваш ориентир на сегодня</h2><p>Персональный прогноз на основе карты, чисел и Арканов</p></div><div id="daily-reading" class="card ai-card"><div class="section-heading"><span class="step">СИГНАЛЫ КОСМОСА</span><h2>Настраиваем прогноз…</h2></div></div><div class="card daily-return-card"><h3>Возвращайтесь каждый день</h3><p>Новые формулировки и подсказки помогают замечать возможности, а не жить на автопилоте.</p><button class="primary-button" onclick="showView('profile')">Открыть ежедневный доступ →</button></div><div class="disclaimer">${escapeHtml(state.chart.disclaimer)}</div>`;
+  target.innerHTML = `<div class="result-header"><p class="eyebrow">ЕЖЕДНЕВНЫЙ МОДУЛЬ</p><h2>Ваш ориентир на сегодня</h2><p>Персональный прогноз на основе карты, чисел и Арканов</p></div><div id="daily-reading" class="card ai-card"><div class="section-heading"><span class="step">СИГНАЛЫ КОСМОСА</span><h2>Настраиваем прогноз…</h2></div></div><div id="forecast-history" class="card"><h3>История прогнозов</h3><p>Загружаем…</p></div><div class="card daily-return-card"><h3>Возвращайтесь каждый день</h3><p>Новые формулировки и подсказки помогают замечать возможности, а не жить на автопилоте.</p><button class="primary-button" onclick="showView('profile')">Открыть ежедневный доступ →</button></div><div class="disclaimer">${escapeHtml(state.chart.disclaimer)}</div>`;
   loadDailyForecast();
+  loadForecastHistory();
+}
+
+async function loadForecastHistory() {
+  const target = $('#forecast-history');
+  if (!target) return;
+  if (!telegram?.initData) { target.innerHTML = '<h3>История прогнозов</h3><p>Откройте приложение в Telegram.</p>'; return; }
+  try {
+    const response = await apiFetch('/api/forecast-history');
+    const data = await response.json();
+    target.innerHTML = `<h3>История прогнозов</h3>${(data.history || []).slice().reverse().map(item => `<article class="journal-entry"><strong>${escapeHtml(item.date)} · ${escapeHtml(item.period)}</strong><p>${escapeHtml(item.text)}</p><button type="button" data-id="${escapeHtml(item.id)}" data-useful="true" ${item.useful === true ? 'disabled' : ''}>Полезно</button><button type="button" data-id="${escapeHtml(item.id)}" data-useful="false" ${item.useful === false ? 'disabled' : ''}>Не подошло</button></article>`).join('') || '<p>Прогнозов пока нет.</p>'}`;
+    target.querySelectorAll('[data-useful]').forEach(button => button.addEventListener('click', async () => {
+      await apiFetch('/api/forecast-feedback', {method:'POST', body:JSON.stringify({id:button.dataset.id, useful:button.dataset.useful === 'true'})});
+      loadForecastHistory();
+    }));
+  } catch { target.textContent = 'Историю пока не удалось загрузить.'; }
 }
 
 async function loadDailyForecast() {
@@ -138,12 +159,44 @@ async function loadDailyForecast() {
 function renderChart() {
   const target = $("#view-chart");
   if (!state.chart) { target.innerHTML = `<div class="empty card"><h2>Карта ещё не построена</h2><p>Заполните данные рождения на главной.</p><button class="primary-button" onclick="showView('home')">К форме рождения</button></div>`; return; }
-  const planets = state.chart.planets.map((planet) => `<details class="planet-details"><summary class="planet-row"><span>${planet.name}${planet.retrograde ? " ℞" : ""}</span><strong>${planet.sign}</strong><em>${planet.degree.toFixed(1)}° · дом ${planet.house}</em></summary><p><b>Что означает:</b> ${planet.meaning}</p><p><b>Тема дома:</b> ${planet.houseMeaning}</p></details>`).join("");
-  const aspects = state.chart.aspects.map((aspect) => `<div class="aspect-row"><span>${aspect.first} — ${aspect.second}</span><strong>${aspect.type}</strong><em>${aspect.orb}°</em></div>`).join("");
+  const planets = state.chart.planets.map((planet) => `<details class="planet-details"><summary class="planet-row"><span>${planet.name}${planet.retrograde ? " ℞" : ""}</span><strong>${planet.sign}</strong><em>${planet.degree.toFixed(1)}°${planet.house ? ` · дом ${planet.house}` : ''}</em></summary><p><b>Что означает:</b> ${escapeHtml(planet.meaning)}</p>${planet.houseMeaning ? `<p><b>Тема дома:</b> ${escapeHtml(planet.houseMeaning)}</p>` : ''}</details>`).join("");
+  const aspectMeanings = {соединение:'Темы усиливают друг друга.', тригон:'Темам легче взаимодействовать.', квадрат:'Между темами может ощущаться напряжение.', оппозиция:'Полезно искать баланс между двумя полюсами.'};
+  const aspects = state.chart.aspects.map((aspect) => `<details class="planet-details"><summary class="aspect-row"><span>${escapeHtml(aspect.first)} — ${escapeHtml(aspect.second)}</span><strong>${escapeHtml(aspect.type)}</strong><em>${escapeHtml(aspect.orb)}°</em></summary><p>${escapeHtml(aspectMeanings[aspect.type] || 'Связь двух тем карты.')}</p></details>`).join("");
   const sections = (state.chart.interpretationSections || []).map((section) => `<article class="interpretation-section"><h3>${escapeHtml(section.title)}</h3><p>${escapeHtml(section.text)}</p></article>`).join("");
   const actions = (state.chart.practicalActions || []).map((action) => `<li>${escapeHtml(action)}</li>`).join("");
   const detailedAspects = (state.chart.interpretationAspects || []).map((aspect) => `<article class="interpretation-section"><h3>${escapeHtml(aspect.title)}</h3><p>${escapeHtml(aspect.text)}</p></article>`).join("");
-  target.innerHTML = `<div class="result-header"><p class="eyebrow">ВАША КАРТА ГОТОВА</p><h2>${escapeHtml(state.chart.zodiac)} <span>·</span> ${escapeHtml(state.chart.place)}</h2><p>${state.chart.birthDate} · ${state.chart.birthTime} · система домов ${state.chart.houses.system}</p></div><div class="chart-wheel"><div class="wheel-orbit"><div class="wheel-core">✦<small>${state.chart.zodiac}</small></div></div></div><div class="card guide-card"><div class="section-heading"><span class="step">КАК ЧИТАТЬ</span><h2>Карта простыми словами</h2></div><p><b>Планета</b> — какая жизненная сила проявляется. <b>Знак</b> — каким способом она проявляется. <b>Дом</b> — в какой сфере жизни это заметнее всего. Нажмите на любую планету, чтобы открыть расшифровку.</p></div><div class="card detailed-report"><div class="section-heading"><span class="step">01</span><h2>Ваш персональный разбор</h2></div><p class="report-lead">Ниже — не общий гороскоп, а связное чтение именно ваших положений. Каждый вывод опирается на планету, знак и дом.</p>${sections}<div class="actions-box"><h3>Что попробовать на практике</h3><ol>${actions}</ol></div></div><div class="card"><div class="section-heading"><span class="step">02</span><h2>Планеты, знаки и дома</h2></div>${planets}</div><div class="card"><div class="section-heading"><span class="step">03</span><h2>Аспекты</h2></div>${aspects}${detailedAspects}<p class="explain-text">Аспект показывает, как две жизненные темы взаимодействуют. Соединение усиливает их вместе, тригон даёт лёгкость и поддержку.</p></div>${lockedBlock()}<div class="disclaimer">${state.chart.disclaimer}</div>`;
+  target.innerHTML = `<div class="result-header"><p class="eyebrow">ВАША КАРТА ГОТОВА</p><h2>${escapeHtml(state.chart.zodiac)} <span>·</span> ${escapeHtml(state.chart.place)}</h2><p>${escapeHtml(state.chart.birthDate)} · ${escapeHtml(state.chart.birthTime)}${state.chart.houses ? ` · система домов ${escapeHtml(state.chart.houses.system)}` : ' · без домов и Асцендента'}</p></div><div class="chart-wheel"><div class="wheel-orbit"><div class="wheel-core">✦<small>${state.chart.zodiac}</small></div></div></div><div class="card guide-card"><div class="section-heading"><span class="step">КАК ЧИТАТЬ</span><h2>Карта простыми словами</h2></div><p><b>Планета</b> — какая жизненная сила проявляется. <b>Знак</b> — каким способом она проявляется. <b>Дом</b> — в какой сфере жизни это заметнее всего. Нажмите на любую планету, чтобы открыть расшифровку.</p></div><div class="card detailed-report"><div class="section-heading"><span class="step">01</span><h2>Ваш персональный разбор</h2></div><p class="report-lead">${state.chart.timeKnown ? 'Каждый вывод опирается на планету, знак и дом.' : 'Без времени рождения показаны только доступные расчёты.'}</p>${sections}<div class="actions-box"><h3>Что попробовать на практике</h3><ol>${actions}</ol></div></div><div class="card"><div class="section-heading"><span class="step">02</span><h2>Планеты и знаки</h2></div>${planets}</div>${state.chart.timeKnown ? `<div class="card"><div class="section-heading"><span class="step">03</span><h2>Аспекты</h2></div>${aspects}${detailedAspects}<p class="explain-text">Аспект показывает, как две жизненные темы взаимодействуют.</p></div>` : ''}${lockedBlock()}<div class="disclaimer">${state.chart.disclaimer}</div>`;
+  target.insertAdjacentHTML('beforeend', `<div class="card"><div class="section-heading"><span class="step">ВОПРОС</span><h2>Спросить свою карту</h2></div><textarea id="chart-question" maxlength="500" rows="3" placeholder="Что помогает мне находить опору?"></textarea><button class="primary-button" id="ask-chart">Получить ответ</button><div id="chart-answer"></div></div><button class="secondary-button" id="share-card">Создать карточку для публикации ↗</button>`);
+  $('#ask-chart').addEventListener('click', askChart);
+  $('#share-card').addEventListener('click', shareImageCard);
+}
+
+async function askChart() {
+  const field = $('#chart-question');
+  const target = $('#chart-answer');
+  if (!telegram?.initData) { target.textContent = 'Откройте приложение в Telegram.'; return; }
+  target.textContent = 'Готовим ответ…';
+  const response = await apiFetch('/api/ask-chart', {method:'POST', body:JSON.stringify({question:field.value})});
+  const data = await response.json();
+  target.textContent = response.ok ? data.answer : (data.error || 'Ответ временно недоступен');
+}
+
+async function shareImageCard() {
+  if (!state.chart) return;
+  const canvas = document.createElement('canvas'); canvas.width = 1080; canvas.height = 1350;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createLinearGradient(0, 0, 1080, 1350); gradient.addColorStop(0, '#0b0a1a'); gradient.addColorStop(1, '#3a2160');
+  ctx.fillStyle = gradient; ctx.fillRect(0, 0, 1080, 1350);
+  ctx.strokeStyle = '#d4af37'; ctx.lineWidth = 3; ctx.strokeRect(70, 70, 940, 1210);
+  ctx.textAlign = 'center'; ctx.fillStyle = '#d4af37'; ctx.font = '44px Georgia'; ctx.fillText('✦  ASTRO APP  ✦', 540, 240);
+  ctx.fillStyle = '#f8f5ff'; ctx.font = '76px Georgia'; ctx.fillText(state.chart.zodiac, 540, 610);
+  ctx.font = '38px Georgia'; ctx.fillText(`Число пути ${state.chart.lifePath}`, 540, 700);
+  ctx.fillStyle = '#aaa4c5'; ctx.font = '25px sans-serif'; ctx.fillText('Карта для размышления · без личных данных', 540, 1120);
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) return;
+  const file = new File([blob], 'astro-card.png', {type:'image/png'});
+  if (navigator.canShare?.({files:[file]})) await navigator.share({files:[file], title:'Моя карта Astro App'});
+  else { const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = file.name; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
 }
 
 function renderNumbers() {
@@ -215,6 +268,54 @@ function renderProfile() {
   const arcana = state.chart?.personalArcana;
   $("#view-profile").innerHTML = `<div class="result-header"><p class="eyebrow">ПРОФИЛЬ</p><h2>Ваше пространство</h2><p>ID: ${state.userId.slice(0, 8)}…</p></div>${arcana ? `<div class="card"><div class="section-heading"><span class="step">АРКАНЫ</span><h2>Ваши ключи Таро</h2></div><div class="arcana-grid">${Object.entries({personality:"Личности",destiny:"Судьбы",additional:"Дополнительный"}).map(([key, title]) => `<article><small>${title}</small><strong>${arcana[key].number} · ${escapeHtml(arcana[key].name)}</strong><p>${escapeHtml(arcana[key].description)}</p><em>Свет: ${escapeHtml(arcana[key].light)} · Тень: ${escapeHtml(arcana[key].shadow)}</em></article>`).join("")}</div></div>` : ""}<div class="card subscription-card"><div class="section-heading"><span class="step">✦</span><h2>${state.subscription ? "Подписка активна" : "Полный доступ"}</h2></div><p>${state.subscription ? (state.subscription.permanent ? "Постоянный VIP-доступ администратора." : `Доступ до ${new Date(state.subscription.expiresAt).toLocaleDateString("ru-RU")}.`) : "Доступ к расширенным раскладам и ежедневным картам."}</p>${state.subscription ? `<span class="pill">АКТИВНА</span>` : `<button class="primary-button" id="subscribe-button">Оформить · 300 Stars</button>`}</div><div class="card"><div class="section-heading"><span class="step">♡</span><h2>Совместимость</h2></div><p class="muted">Сравните число жизненного пути двух людей.</p><div class="compatibility-form"><input id="compat-date" type="date"><button class="secondary-button" id="compat-button">Сравнить карты →</button></div><div id="compat-result"></div></div><div class="card"><div class="section-heading"><span class="step">✉</span><h2>Написать администратору</h2></div><p class="muted">Задайте вопрос — сообщение попадёт в Telegram администратора.</p><textarea id="feedback-message" rows="4" placeholder="Ваше сообщение"></textarea><button class="secondary-button" id="feedback-button">Отправить сообщение</button></div><div class="card"><div class="section-heading"><span class="step">⚙</span><h2>Приватность</h2></div><p class="muted">Данные хранятся локально в демо-режиме. В production профиль шифруется и привязывается к Telegram.</p><button class="secondary-button danger" id="delete-button">Удалить все данные</button></div><div class="disclaimer">${state.chart?.disclaimer || "Вся информация носит развлекательный характер и не является профессиональной консультацией."}</div>`;
   $("#subscribe-button")?.addEventListener("click", subscribe); $("#delete-button").addEventListener("click", deleteData); $("#compat-button").addEventListener("click", compareCompatibility); $("#feedback-button").addEventListener("click", sendFeedback);
+  renderExtraProfile();
+}
+function renderExtraProfile() {
+  const box = document.createElement('div');
+  box.className = 'card';
+  box.innerHTML = '<h2>Настройки уведомлений</h2><label>Темы (можно выбрать несколько)<select id="notification-topic" multiple size="4"><option value="общий">Общий</option><option value="отношения">Отношения</option><option value="работа">Работа</option><option value="самочувствие">Самочувствие</option></select></label><label>Час<input id="notification-hour" type="number" min="0" max="23" value="9"></label><label>Часовой пояс<input id="notification-timezone" value="Europe/Moscow"></label><label>Частота<select id="notification-frequency"><option value="off">Выключены</option><option value="daily">Ежедневно</option><option value="weekly">Раз в неделю</option></select></label><button class="secondary-button" id="save-preferences">Сохранить</button><h2>Совместимость по приглашению</h2><p>Второй человек сам укажет дату рождения и даст согласие.</p><button class="secondary-button" id="create-invite">Создать приглашение</button><div id="invite-result"></div><div id="invite-list"></div>';
+  $('#view-profile').append(box);
+  $('#save-preferences').addEventListener('click', savePreferences);
+  $('#create-invite').addEventListener('click', createInvite);
+  loadPreferences(); loadInvitations(); acceptInviteIfPresent();
+}
+async function loadPreferences() {
+  if (!telegram?.initData) return;
+  const response = await apiFetch('/api/preferences'); if (!response.ok) return;
+  const prefs = await response.json();
+  [...$('#notification-topic').options].forEach(option => { option.selected = prefs.topics.includes(option.value); }); $('#notification-hour').value = prefs.hour;
+  $('#notification-timezone').value = prefs.timezone; $('#notification-frequency').value = prefs.frequency;
+}
+async function savePreferences() {
+  if (!telegram?.initData) return alert('Откройте приложение в Telegram.');
+  const payload = {topics:[...$('#notification-topic').selectedOptions].map(option => option.value), hour:Number($('#notification-hour').value), timezone:$('#notification-timezone').value, frequency:$('#notification-frequency').value};
+  const response = await apiFetch('/api/preferences', {method:'POST', body:JSON.stringify(payload)});
+  alert(response.ok ? 'Настройки сохранены' : (await response.json()).error || 'Не удалось сохранить');
+}
+async function createInvite() {
+  if (!telegram?.initData) return alert('Откройте приложение в Telegram.');
+  const response = await apiFetch('/api/invitations', {method:'POST', body:'{}'});
+  const data = await response.json(); if (!response.ok) return alert(data.error);
+  const link = 'https://t.me/astrologNm_bot?startapp=compat_' + data.token;
+  $('#invite-result').innerHTML = '<p>Отправьте ссылку второму человеку:</p><input readonly value="' + escapeHtml(link) + '"><button class="secondary-button" id="share-invite">Поделиться ↗</button>';
+  $('#share-invite').addEventListener('click', async () => { if (navigator.share) await navigator.share({url:link}); else await navigator.clipboard.writeText(link); });
+  loadInvitations();
+}
+async function loadInvitations() {
+  if (!telegram?.initData) return;
+  const response = await apiFetch('/api/invitations'); if (!response.ok) return;
+  const data = await response.json();
+  $('#invite-list').innerHTML = data.invitations.map(item => '<p>' + escapeHtml(item.status === 'accepted' ? 'Совместимость: ' + item.result.score + '%' : 'Ожидаем ответ по приглашению') + '</p>').join('');
+}
+function acceptInviteIfPresent() {
+  const start = telegram?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('startapp') || '';
+  if (!start.startsWith('compat_') || !telegram?.initData) return;
+  const token = start.slice(7);
+  $('#invite-result').innerHTML = '<p>Вас пригласили сравнить совместимость. Дата будет использована только для этого расчёта.</p><label>Дата рождения<input id="invite-date" type="date"></label><label><input id="invite-consent" type="checkbox"> Я согласен(на) поделиться результатом</label><button class="primary-button" id="accept-invite">Сравнить</button>';
+  $('#accept-invite').addEventListener('click', async () => {
+    const response = await apiFetch('/api/invitations/accept', {method:'POST', body:JSON.stringify({token, birthDate:$('#invite-date').value, consent:$('#invite-consent').checked})});
+    const data = await response.json(); $('#invite-result').textContent = response.ok ? 'Совместимость: ' + data.score + '%. ' + data.summary : data.error;
+  });
 }
 async function sendFeedback() { const field = $("#feedback-message"); const message = field.value.trim(); if (!message) return alert("Введите сообщение."); const response = await apiFetch("/api/feedback", {method:"POST", body:JSON.stringify({message})}); const data = await response.json(); if (!response.ok) return alert(data.error || "Не удалось отправить сообщение."); field.value = ""; alert("Сообщение отправлено администратору."); }
 
@@ -232,7 +333,8 @@ async function subscribe() {
 }
 async function activateSubscription() { const response = await apiFetch("/api/subscribe", {method: "POST", body: JSON.stringify({userId: state.userId, plan: "monthly"})}); state.subscription = await response.json(); localStorage.setItem("astroSubscription", JSON.stringify(state.subscription)); await track("subscription_started"); renderProfile(); }
 async function compareCompatibility() { const secondDate = $("#compat-date").value; if (!state.chart || !secondDate) return alert("Выберите дату рождения второго человека."); const response = await fetch("/api/compatibility", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({first: {birthDate: state.chart.birthDate}, second: {birthDate: secondDate}})}); const data = await response.json(); $("#compat-result").innerHTML = `<div class="compat-result"><strong>${data.score}%</strong><p>${data.summary}</p><small>${data.disclaimer}</small></div>`; }
-async function deleteData() { if (!confirm("Удалить все данные профиля?")) return; await fetch("/api/account", {method: "DELETE", headers: {"Content-Type": "application/json"}, body: JSON.stringify({userId: state.userId})}); localStorage.clear(); location.reload(); }
+async function deleteData() { if (!confirm("Удалить все данные профиля?")) return; const response = await apiFetch("/api/account", {method: "DELETE", body: JSON.stringify({userId: state.userId})}); if (!response.ok) return alert("Не удалось удалить данные. Попробуйте снова."); localStorage.clear(); location.reload(); }
 async function track(name) { apiFetch("/api/analytics", {method: "POST", body: JSON.stringify({name, userId: state.userId})}).catch(() => {}); }
 function apiFetch(url, options = {}) { options.headers = {...options.headers, "Content-Type": "application/json"}; if (telegram?.initData) options.headers["X-Telegram-Init-Data"] = telegram.initData; return fetch(url, options); }
 if (state.chart) { $("#daily-text").textContent = "Ваша карта готова — загляните в раздел «Карта»."; }
+if ((telegram?.initDataUnsafe?.start_param || '').startsWith('compat_')) showView('profile');

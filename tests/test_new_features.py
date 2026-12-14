@@ -1,0 +1,140 @@
+import hashlib
+import hmac
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timezone
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import app
+
+
+class NewFeatureTests(unittest.TestCase):
+    def setUp(self):
+        self.old_file = app.DATA_FILE
+        self.old_token = os.environ.get("BOT_TOKEN")
+        self.temp = tempfile.TemporaryDirectory()
+        app.DATA_FILE = Path(self.temp.name) / "data.json"
+        os.environ["BOT_TOKEN"] = "123456:test-token"
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        app.DATA_FILE = self.old_file
+        if self.old_token is None:
+            os.environ.pop("BOT_TOKEN", None)
+        else:
+            os.environ["BOT_TOKEN"] = self.old_token
+        self.temp.cleanup()
+
+    def auth(self, user_id):
+        values = {"auth_date": str(int(datetime.now(timezone.utc).timestamp())), "user": json.dumps({"id": user_id}, separators=(",", ":"))}
+        check = "\n".join(f"{key}={values[key]}" for key in sorted(values))
+        secret = hmac.new(b"WebAppData", os.environ["BOT_TOKEN"].encode(), hashlib.sha256).digest()
+        values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        return urllib.parse.urlencode(values)
+
+    def request(self, path, user_id=None, payload=None, method=None):
+        headers = {"Content-Type": "application/json"}
+        if user_id:
+            headers["X-Telegram-Init-Data"] = self.auth(user_id)
+        body = json.dumps(payload).encode() if payload is not None else None
+        request = urllib.request.Request(self.base + path, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            try:
+                return error.code, json.loads(error.read())
+            finally:
+                error.close()
+
+    def test_unknown_birth_time_hides_time_dependent_values(self):
+        chart = app.calculate({"birthDate": "1990-01-01", "placeName": "Москва"})
+        self.assertFalse(chart["timeKnown"])
+        self.assertIsNone(chart["houses"])
+        self.assertEqual(chart["aspects"], [])
+        self.assertNotIn("Луна", [planet["name"] for planet in chart["planets"]])
+
+    def test_events_and_invitation_consent(self):
+        status, events = self.request("/api/events?start=2026-12-14")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(events["days"]), 31)
+        data = app.read_data()
+        data["users"]["101"] = {"chart": {"birthDate": "1990-01-01"}}
+        app.write_data(data)
+        status, created = self.request("/api/invitations", 101, {})
+        self.assertEqual(status, 200)
+        token = created["token"]
+        status, _ = self.request("/api/invitations/accept", 202, {"token": token, "birthDate": "1992-02-02", "consent": False})
+        self.assertEqual(status, 400)
+        status, result = self.request("/api/invitations/accept", 202, {"token": token, "birthDate": "1992-02-02", "consent": True})
+        self.assertEqual(status, 200)
+        self.assertIn("score", result)
+        status, listing = self.request("/api/invitations", 101)
+        self.assertEqual(listing["invitations"][0]["status"], "accepted")
+
+    def test_preferences_are_bound_to_telegram_user(self):
+        status, saved = self.request("/api/preferences", 101, {"topics": ["отношения"], "hour": 8, "frequency": "weekly", "timezone": "Europe/Moscow"})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["hour"], 8)
+        status, other = self.request("/api/preferences", 202)
+        self.assertEqual(other["frequency"], "off")
+
+    def test_forecast_history_and_feedback(self):
+        data = app.read_data()
+        data["users"]["101"] = {"chart": {"birthDate": "1990-01-01"}}
+        app.write_data(data)
+        original = app.ai_forecast
+        app.ai_forecast = lambda chart, period, name: {"text": "Тестовый прогноз", "period": period}
+        try:
+            status, _ = self.request("/api/forecast/day?userId=101", 101)
+            self.assertEqual(status, 200)
+        finally:
+            app.ai_forecast = original
+        status, history = self.request("/api/forecast-history", 101)
+        self.assertEqual(len(history["history"]), 1)
+        record_id = history["history"][0]["id"]
+        status, _ = self.request("/api/forecast-feedback", 101, {"id": record_id, "useful": True})
+        self.assertEqual(status, 200)
+        status, history = self.request("/api/forecast-history", 101)
+        self.assertTrue(history["history"][0]["useful"])
+
+    def test_chart_question_uses_stored_chart(self):
+        data = app.read_data()
+        data["users"]["101"] = {"chart": app.calculate({"birthDate": "1990-01-01", "placeName": "Москва"})}
+        app.write_data(data)
+        original = app.cache_ai_text
+        app.cache_ai_text = lambda key, system, prompt: ("Ответ по карте", False)
+        try:
+            status, answer = self.request("/api/ask-chart", 101, {"question": "Какие мои сильные стороны?"})
+        finally:
+            app.cache_ai_text = original
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["answer"], "Ответ по карте")
+
+    def test_account_delete_cannot_target_another_user(self):
+        data = app.read_data()
+        data["users"]["101"] = {"journal": [{"dream": "private"}]}
+        data["users"]["202"] = {"journal": [{"dream": "other"}]}
+        app.write_data(data)
+        status, _ = self.request("/api/account", 101, {"userId": "202"}, method="DELETE")
+        self.assertEqual(status, 200)
+        saved = app.read_data()["users"]
+        self.assertNotIn("101", saved)
+        self.assertIn("202", saved)
+
+
+if __name__ == "__main__":
+    unittest.main()

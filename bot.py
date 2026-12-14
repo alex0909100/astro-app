@@ -11,6 +11,7 @@ import json
 import os
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramNetworkError
@@ -140,22 +141,42 @@ async def configure_bot(bot: Bot) -> None:
 async def notification_loop(bot: Bot) -> None:
     while True:
         try:
-            if os.path.exists("astro_data.json"):
-                data = json.loads(open("astro_data.json", encoding="utf-8").read())
-                for user in data.get("users", {}).values():
+            from app import is_active_subscription, read_data, write_data
+            data = read_data()
+            changed = False
+            for user in data.get("users", {}).values():
                     subscription = user.get("subscription") or {}
                     telegram_id = user.get("telegramId")
-                    if telegram_id and subscription.get("status") == "active":
+                    settings = user.get("preferences") or {}
+                    frequency = settings.get("frequency", "off")
+                    try:
+                        local_now = datetime.now(ZoneInfo(settings.get("timezone", "Europe/Moscow")))
+                    except (KeyError, ValueError):
+                        continue
+                    today = local_now.date().isoformat()
+                    last_sent = user.get("lastNotificationAt", "")
+                    due = (frequency == "daily" and last_sent != today) or (frequency == "weekly" and local_now.weekday() == 0 and last_sent != today)
+                    if telegram_id and is_active_subscription(subscription) and due and local_now.hour == settings.get("hour", 9):
                         card = {"name": "Карта дня"}
                         try:
                             with urllib.request.urlopen(f"{APP_API_URL}/api/tarot/card-of-day?userId={telegram_id}", timeout=10) as response:
                                 card = json.loads(response.read()).get("card", card)
                         except (OSError, ValueError, KeyError):
                             pass
-                        await bot.send_message(telegram_id, f"✦ Карта дня: {card['name']}\n{card.get('shortUpright', 'Откройте приложение для подробностей.')}", reply_markup=app_keyboard())
+                        try:
+                            topics = settings.get("topics") or ["общий"]
+                            topic_prompts = {"общий": "Заметьте одну важную мысль дня.", "отношения": "Найдите время для спокойного разговора.", "работа": "Выберите один посильный шаг.", "самочувствие": "Оставьте место для отдыха."}
+                            guidance = "\n".join(f"{topic.capitalize()}: {topic_prompts[topic]}" for topic in topics if topic in topic_prompts)
+                            await bot.send_message(telegram_id, f"✦ Карта дня: {card['name']}\n{card.get('shortUpright', 'Откройте приложение для подробностей.')}\n\n{guidance}", reply_markup=app_keyboard())
+                            user["lastNotificationAt"] = today
+                            changed = True
+                        except Exception:
+                            pass
+            if changed:
+                write_data(data)
         except Exception:
             pass
-        await asyncio.sleep(86400)
+        await asyncio.sleep(600)
 
 
 async def main() -> None:

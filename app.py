@@ -7,6 +7,7 @@ import math
 import mimetypes
 import os
 import random
+import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -255,6 +256,33 @@ def element_balance(chart: dict) -> dict:
     archetypes = {"огонь": "инициатор", "земля": "созидатель", "воздух": "исследователь", "вода": "хранитель"}
     dominant = max(counts, key=counts.get) if any(counts.values()) else None
     return {"elements": counts, "archetype": archetypes[dominant] if dominant else None, "note": "Баланс учитывает по одному голосу каждой планеты; это символическая модель, а не характеристика личности."}
+
+
+def event_guidance(day: date) -> dict:
+    lunar = lunar_calendar_day(day)
+    guidance = {
+        "Новолуние": ("отдых", "Выделите время для спокойной паузы и нового намерения."),
+        "Растущий серп": ("начинания", "Выберите один небольшой первый шаг."),
+        "Первая четверть": ("начинания", "Продвиньте начатое конкретным действием."),
+        "Растущая Луна": ("общение", "Обсудите идею и соберите обратную связь."),
+        "Полнолуние": ("общение", "Подведите итоги в разговоре с теми, кому доверяете."),
+        "Убывающая Луна": ("отдых", "Оставьте место для восстановления."),
+        "Последняя четверть": ("отдых", "Завершите мелкую задачу и снизьте нагрузку."),
+        "Убывающий серп": ("отдых", "Упростите планы и позаботьтесь о сне."),
+    }
+    topic, text = guidance[lunar["phase"]]
+    return {"date": day.isoformat(), "topic": topic, "text": text, "basis": lunar["phase"], "disclaimer": DISCLAIMER}
+
+
+def ask_natal_chart(chart: dict, question: str) -> str:
+    question = question.strip()
+    if not 5 <= len(question) <= 500:
+        raise ValueError("Вопрос должен содержать от 5 до 500 символов")
+    facts = {"zodiac": chart.get("zodiac"), "lifePath": chart.get("lifePath"), "planets": [{"name": p.get("name"), "sign": p.get("sign"), "house": p.get("house")} for p in chart.get("planets", [])], "timeKnown": chart.get("timeKnown", False)}
+    prompt = json.dumps({"question": question, "chart": facts}, ensure_ascii=False)
+    key = hashlib.sha256(prompt.encode()).hexdigest()
+    system = "Ответь по-русски на вопрос пользователя, опираясь только на переданные факты натальной карты. Не предсказывай события и не давай медицинских, юридических или финансовых советов. При неизвестном времени рождения не упоминай дома и Асцендент. 2–4 коротких абзаца. Заверши одним вопросом для размышления."
+    return cache_ai_text(key, system, prompt)[0]
 TAROT_TOPICS = [
     {"id": "feelings", "title": "Отношения · чувства партнёра", "question": "Что партнёр чувствует ко мне и какова истинная динамика между нами?"},
     {"id": "future_relationship", "title": "Перспектива отношений", "question": "К чему приведут эти отношения и как они будут развиваться?"},
@@ -735,13 +763,16 @@ def coordinates_for(place: str, payload: dict) -> tuple[float, float]:
 
 
 def swiss_positions(payload: dict, latitude: float, longitude: float) -> tuple[list[dict], dict]:
-    if swe is None or not payload.get("birthTime"):
+    if swe is None:
         return [], {}
-    parsed = datetime.fromisoformat(f"{payload['birthDate']}T{payload['birthTime']}")
+    time_known = bool(payload.get("birthTime"))
+    parsed = datetime.fromisoformat(f"{payload['birthDate']}T{payload.get('birthTime') or '12:00'}")
     julian = swe.julday(parsed.year, parsed.month, parsed.day, parsed.hour + parsed.minute / 60)
     planet_ids = [swe.SUN, swe.MOON, swe.MERCURY, swe.VENUS, swe.MARS, swe.JUPITER, swe.SATURN, swe.URANUS, swe.NEPTUNE, swe.PLUTO]
     positions = []
     for name, planet_id in zip(PLANETS, planet_ids):
+        if not time_known and name == "Луна":
+            continue
         values, _ = swe.calc_ut(julian, planet_id)
         longitude_value = values[0] % 360
         positions.append({
@@ -750,6 +781,8 @@ def swiss_positions(payload: dict, latitude: float, longitude: float) -> tuple[l
             "house": None, "retrograde": values[3] < 0,
             "meaning": PLANET_MEANINGS[name],
         })
+    if not time_known:
+        return positions, {}
     cusps, angles = swe.houses(julian, latitude, longitude, b"P")
     for item in positions:
         item["house"] = int(((item["longitude"] - angles[0]) % 360) // 30) + 1
@@ -833,7 +866,12 @@ def calculate(payload: dict) -> dict:
     ]
     path = life_path(payload["birthDate"])
     matrix = matrix_for(payload["birthDate"])
-    detailed = build_interpretation(positions, path, sign, matrix, aspects)
+    time_known = bool(payload.get("birthTime"))
+    if not time_known:
+        aspects = []
+        detailed = {"sections": [{"title": "Карта без времени рождения", "text": "Показаны только положения планет, которые можно оценить по дате. Луна, дома и Асцендент требуют точного времени рождения."}], "aspects": [], "actions": ["Уточните время рождения, если хотите открыть дома и Асцендент."]}
+    else:
+        detailed = build_interpretation(positions, path, sign, matrix, aspects)
     return {
         "birthDate": payload["birthDate"], "birthTime": payload.get("birthTime") or "не указано",
         "place": place, "zodiac": sign, "lifePath": path,
@@ -843,7 +881,8 @@ def calculate(payload: dict) -> dict:
         "matrix": matrix, "planets": positions, "aspects": aspects,
         "numberMeanings": NUMBER_MEANINGS,
         "houseMeanings": HOUSE_MEANINGS,
-        "houses": swiss_houses or {"ascendant": round(degree(seed + "|asc", 360), 2), "system": "Placidus"},
+        "houses": swiss_houses if time_known else None,
+        "timeKnown": time_known,
         "coordinates": {"latitude": latitude, "longitude": geo_longitude},
         "interpretation": detailed["sections"][0]["text"],
         "interpretationSections": detailed["sections"],
@@ -987,6 +1026,22 @@ class Handler(BaseHTTPRequestHandler):
             user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
             entries = read_data().get("users", {}).get(str(user["id"]), {}).get("journal", [])
             self.send_json(200, {"entries": entries})
+        elif path == "/api/events":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            first = date.fromisoformat(query.get("start", [date.today().isoformat()])[0])
+            self.send_json(200, {"days": [event_guidance(first + timedelta(days=index)) for index in range(31)]})
+        elif path == "/api/forecast-history":
+            member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+            records = read_data().get("users", {}).get(str(member["id"]), {}).get("forecastHistory", [])
+            self.send_json(200, {"history": records})
+        elif path == "/api/preferences":
+            member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+            prefs = read_data().get("users", {}).get(str(member["id"]), {}).get("preferences", {})
+            self.send_json(200, {"topics": prefs.get("topics", ["общий"]), "hour": prefs.get("hour", 9), "frequency": prefs.get("frequency", "off"), "timezone": prefs.get("timezone", "Europe/Moscow")})
+        elif path == "/api/invitations":
+            member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+            invitations = [dict(token=token, status=record["status"], result=record.get("result")) for token, record in read_data().get("invitations", {}).items() if record["ownerId"] == str(member["id"])]
+            self.send_json(200, {"invitations": invitations})
         elif path == "/api/access":
             telegram_user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
             admin = is_admin_telegram_user(telegram_user)
@@ -1040,6 +1095,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 self.send_json(502, {"error": str(error)})
                 return
+            if telegram_user:
+                record_id = hashlib.sha256(f"{user_id}:{path}:{date.today().isoformat()}".encode()).hexdigest()[:16]
+                history = user.setdefault("forecastHistory", [])
+                if not any(item["id"] == record_id for item in history):
+                    history.append({"id": record_id, "date": date.today().isoformat(), "period": path.rsplit("/", 1)[-1], "text": result.get("text", ""), "useful": None})
+                    user["forecastHistory"] = history[-90:]
+                    write_data(data)
             self.send_json(200, result)
         elif path == "/admin/stats":
             try:
@@ -1135,7 +1197,60 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         try:
             payload = self.payload()
-            if path == "/api/journal":
+            if path == "/api/ask-chart":
+                member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                chart = read_data().get("users", {}).get(str(member["id"]), {}).get("chart")
+                if not chart: raise ValueError("Сначала постройте натальную карту")
+                self.send_json(200, {"answer": ask_natal_chart(chart, str(payload.get("question", ""))), "disclaimer": DISCLAIMER})
+            elif path == "/api/forecast-feedback":
+                member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                data = read_data()
+                history = data.get("users", {}).get(str(member["id"]), {}).get("forecastHistory", [])
+                record = next((item for item in history if item["id"] == str(payload.get("id", ""))), None)
+                if record is None or type(payload.get("useful")) is not bool: raise ValueError("Прогноз или оценка не найдены")
+                record["useful"] = payload["useful"]
+                write_data(data)
+                self.send_json(200, {"ok": True})
+            elif path == "/api/preferences":
+                member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                topics = payload.get("topics", [])
+                hour = payload.get("hour", 9)
+                frequency = payload.get("frequency", "daily")
+                timezone_name = str(payload.get("timezone", "Europe/Moscow"))
+                from zoneinfo import ZoneInfo
+                if not isinstance(topics, list) or not set(topics) <= {"общий", "отношения", "работа", "самочувствие"} or not isinstance(hour, int) or not 0 <= hour <= 23 or frequency not in ("daily", "weekly", "off"):
+                    raise ValueError("Некорректные настройки уведомлений")
+                ZoneInfo(timezone_name)
+                preferences = {"topics": topics or ["общий"], "hour": hour, "frequency": frequency, "timezone": timezone_name}
+                data = read_data()
+                data["users"].setdefault(str(member["id"]), {})["preferences"] = preferences
+                write_data(data)
+                self.send_json(200, preferences)
+            elif path == "/api/invitations":
+                member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                data = read_data()
+                owner = data.get("users", {}).get(str(member["id"]), {})
+                if not owner.get("chart", {}).get("birthDate"): raise ValueError("Сначала постройте свою карту")
+                token = secrets.token_urlsafe(18)
+                data.setdefault("invitations", {})[token] = {"ownerId": str(member["id"]), "createdAt": datetime.now(timezone.utc).isoformat(), "status": "pending"}
+                write_data(data)
+                self.send_json(200, {"token": token})
+            elif path == "/api/invitations/accept":
+                member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                if payload.get("consent") is not True: raise ValueError("Необходимо согласие второго человека")
+                second_date = date.fromisoformat(str(payload.get("birthDate", "")))
+                token = str(payload.get("token", ""))
+                data = read_data()
+                invite = data.get("invitations", {}).get(token)
+                if not invite or invite["status"] != "pending" or invite["ownerId"] == str(member["id"]): raise ValueError("Приглашение недоступно")
+                if datetime.fromisoformat(invite["createdAt"]) < datetime.now(timezone.utc) - timedelta(days=7): raise ValueError("Срок приглашения истёк")
+                first = data["users"][invite["ownerId"]]["chart"]
+                invite["result"] = compatibility({"birthDate": first["birthDate"]}, {"birthDate": second_date.isoformat()})
+                invite["status"] = "accepted"
+                invite["acceptedBy"] = str(member["id"])
+                write_data(data)
+                self.send_json(200, invite["result"])
+            elif path == "/api/journal":
                 user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
                 mood = str(payload.get("mood", "")).strip()[:40]
                 dream = str(payload.get("dream", "")).strip()[:2000]
@@ -1150,10 +1265,22 @@ class Handler(BaseHTTPRequestHandler):
                 write_data(data)
                 self.send_json(200, entry)
             elif path == "/api/forecast/day":
-                chart = payload.get("chart")
+                init_data = self.headers.get("X-Telegram-Init-Data", "")
+                member = validate_telegram_init_data(init_data) if init_data else None
+                data = read_data() if member else None
+                user = data.get("users", {}).get(str(member["id"]), {}) if member else {}
+                chart = user.get("chart") if member else payload.get("chart")
                 if not isinstance(chart, dict) or not chart.get("birthDate"):
                     raise ValueError("Сначала постройте натальную карту")
-                self.send_json(200, ai_forecast(chart, "day", str(payload.get("firstName", ""))))
+                result = ai_forecast(chart, "day", str(user.get("firstName", "") if member else payload.get("firstName", "")))
+                if member:
+                    record_id = hashlib.sha256(f"{member['id']}:day:{date.today().isoformat()}".encode()).hexdigest()[:16]
+                    history = user.setdefault("forecastHistory", [])
+                    if not any(item["id"] == record_id for item in history):
+                        history.append({"id": record_id, "date": date.today().isoformat(), "period": "day", "text": result.get("text", ""), "useful": None})
+                        user["forecastHistory"] = history[-90:]
+                        write_data(data)
+                self.send_json(200, result)
             elif path == "/api/calculate":
                 if not payload.get("birthDate"):
                     raise ValueError("birthDate is required")
@@ -1369,8 +1496,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             user_id = self.payload().get("userId", "local")
+            init_data = self.headers.get("X-Telegram-Init-Data", "")
+            if os.getenv("BOT_TOKEN"):
+                user_id = str(validate_telegram_init_data(init_data)["id"])
             data = read_data()
             data["users"].pop(user_id, None)
+            data["invitations"] = {token: item for token, item in data.get("invitations", {}).items() if item.get("ownerId") != user_id and item.get("acceptedBy") != user_id}
             write_data(data)
             self.send_json(200, {"deleted": True})
         except (ValueError, json.JSONDecodeError) as error:
