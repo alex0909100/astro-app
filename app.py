@@ -104,10 +104,26 @@ def lunar_calendar_day(day: date) -> dict:
     moon, _ = swe.calc_ut(jd, swe.MOON)
     sun, _ = swe.calc_ut(jd, swe.SUN)
     angle = (moon[0] - sun[0]) % 360
+    previous_jd, previous_angle = jd, angle
+    new_moon_jd = None
+    for step in range(1, 150):
+        candidate = jd - step / 4
+        candidate_angle = (ephemeris_longitude(candidate, swe.MOON) - ephemeris_longitude(candidate, swe.SUN)) % 360
+        if candidate_angle > 300 and previous_angle < 60:
+            low, high = candidate, previous_jd
+            for _ in range(24):
+                middle = (low + high) / 2
+                middle_angle = (ephemeris_longitude(middle, swe.MOON) - ephemeris_longitude(middle, swe.SUN)) % 360
+                if middle_angle > 180: low = middle
+                else: high = middle
+            new_moon_jd = (low + high) / 2
+            break
+        previous_jd, previous_angle = candidate, candidate_angle
     index = int((angle + 22.5) // 45) % 8
     return {
         "date": day.isoformat(),
         "phase": LUNAR_PHASES[index],
+        "lunarDay": int(jd - new_moon_jd) + 1 if new_moon_jd else None,
         "illumination": round((1 - math.cos(math.radians(angle))) * 50),
         "moonSign": LUNAR_SIGNS[int(moon[0] % 360 // 30)],
         "moonDegree": round(moon[0] % 30, 1),
@@ -115,6 +131,118 @@ def lunar_calendar_day(day: date) -> dict:
         "calculationTime": "12:00 UTC",
         "disclaimer": DISCLAIMER,
     }
+
+
+LUNAR_REFLECTIONS = [
+    "Что вы хотите начать? Запишите одно небольшое намерение.",
+    "Какой первый шаг поможет этому намерению?",
+    "Что требует вашего внимания и действия?",
+    "Что уже получается и заслуживает поддержки?",
+    "Что стало яснее? Отметьте результат без оценки.",
+    "От чего можно постепенно отказаться?",
+    "Что стоит завершить или упростить?",
+    "Где полезны отдых и подготовка к новому циклу?",
+]
+
+
+def ephemeris_longitude(jd: float, body: int) -> float:
+    return swe.calc_ut(jd, body)[0][0] % 360
+
+
+def nearest_return(natal_longitude: float, body: int, start_jd: float, horizon: int) -> dict:
+    """Find next longitude crossing by bisection; dates are approximate UTC."""
+    def offset(jd: float) -> float:
+        return (ephemeris_longitude(jd, body) - natal_longitude + 180) % 360 - 180
+    previous_jd, previous = start_jd, offset(start_jd)
+    for step in range(1, horizon * 4 + 1):
+        current_jd = start_jd + step / 4
+        current = offset(current_jd)
+        if previous <= 0 < current and current - previous < 180:
+            low, high = previous_jd, current_jd
+            for _ in range(24):
+                middle = (low + high) / 2
+                if offset(middle) > 0: high = middle
+                else: low = middle
+            year, month, day, hour = swe.revjul((low + high) / 2)
+            moment = datetime(year, month, day, tzinfo=timezone.utc) + timedelta(hours=hour)
+            return {"atUtc": moment.isoformat(timespec="minutes"), "longitude": round(natal_longitude, 2), "planets": {
+                name: round(ephemeris_longitude((low + high) / 2, planet_id), 2)
+                for name, planet_id in (("Солнце", swe.SUN), ("Луна", swe.MOON), ("Меркурий", swe.MERCURY), ("Венера", swe.VENUS), ("Марс", swe.MARS))
+            }}
+        previous_jd, previous = current_jd, current
+    raise ValueError("Возвращение не найдено в выбранном периоде")
+
+
+def sky_overview(birth_date: date | None, start: date) -> dict:
+    if swe is None:
+        raise ValueError("Для астрологических событий нужны Swiss Ephemeris")
+    start_jd = swe.julday(start.year, start.month, start.day, 12)
+    natal = None
+    if birth_date:
+        birth_jd = swe.julday(birth_date.year, birth_date.month, birth_date.day, 12)
+        natal = {"sun": ephemeris_longitude(birth_jd, swe.SUN), "moon": ephemeris_longitude(birth_jd, swe.MOON)}
+    events = []
+    previous_angle = None
+    for day_offset in range(0, 366):
+        jd = start_jd + day_offset
+        angle = (ephemeris_longitude(jd, swe.MOON) - ephemeris_longitude(jd, swe.SUN)) % 360
+        if previous_angle is not None:
+            kind = "Новолуние" if angle < previous_angle - 180 else "Полнолуние" if previous_angle < 180 <= angle else None
+            if kind:
+                year, month, day, _ = swe.revjul(jd)
+                event = {"date": date(year, month, day).isoformat(), "kind": kind}
+                if natal:
+                    longitude = ephemeris_longitude(jd, swe.MOON)
+                    event["natalSector"] = int((longitude - natal["sun"]) % 360 // 30) + 1
+                    event["sectorNote"] = "Условный сектор относительно Солнца рождения; без точного времени рождения дома не рассчитываются."
+                events.append(event)
+        previous_angle = angle
+    retrograde = []
+    bodies = [("Меркурий", swe.MERCURY), ("Венера", swe.VENUS), ("Марс", swe.MARS), ("Юпитер", swe.JUPITER), ("Сатурн", swe.SATURN)]
+    for name, body in bodies:
+        intervals = []
+        active = None
+        for day_offset in range(0, 367):
+            jd = start_jd + day_offset
+            is_retrograde = swe.calc_ut(jd, body)[0][3] < 0
+            if is_retrograde and active is None: active = day_offset
+            if not is_retrograde and active is not None:
+                intervals.append({"from": (start + timedelta(days=active)).isoformat(), "to": (start + timedelta(days=day_offset)).isoformat()})
+                active = None
+        if active is not None: intervals.append({"from": (start + timedelta(days=active)).isoformat(), "to": (start + timedelta(days=366)).isoformat()})
+        retrograde.append({"planet": name, "periods": intervals, "meaning": "Повод пересмотреть связанные с планетой темы; это не запрет на решения."})
+    eclipses = []
+    for kind, finder, body in (("Солнечное", swe.sol_eclipse_when_glob, swe.SUN), ("Лунное", swe.lun_eclipse_when, swe.MOON)):
+        cursor = start_jd
+        for _ in range(8):
+            flags, times = finder(cursor)
+            maximum = times[0]
+            if maximum > start_jd + 366: break
+            year, month, day, hour = swe.revjul(maximum)
+            moment = datetime(year, month, day, tzinfo=timezone.utc) + timedelta(hours=hour)
+            item = {"atUtc": moment.isoformat(timespec="minutes"), "kind": kind, "typeFlag": flags, "visibility": "Глобальное событие; видимость зависит от места наблюдения"}
+            if natal:
+                longitude = ephemeris_longitude(maximum, body)
+                item["natalSector"] = int((longitude - natal["sun"]) % 360 // 30) + 1
+            eclipses.append(item)
+            cursor = maximum + 1
+    result = {"lunarEvents": events, "eclipses": sorted(eclipses, key=lambda item: item["atUtc"]), "retrograde": retrograde, "disclaimer": DISCLAIMER}
+    if natal:
+        result["solarReturn"] = nearest_return(natal["sun"], swe.SUN, start_jd, 370)
+        result["lunarReturn"] = nearest_return(natal["moon"], swe.MOON, start_jd, 35)
+        result["returnNote"] = "Время рождения принято за 12:00 UTC. Для точных домов соляра и возвращений нужны подтверждённые время и часовой пояс рождения."
+    return result
+
+
+def element_balance(chart: dict) -> dict:
+    groups = {"огонь": {"Овен", "Лев", "Стрелец"}, "земля": {"Телец", "Дева", "Козерог"}, "воздух": {"Близнецы", "Весы", "Водолей"}, "вода": {"Рак", "Скорпион", "Рыбы"}}
+    counts = {name: 0 for name in groups}
+    for planet in chart.get("planets", []):
+        for name, signs in groups.items():
+            if planet.get("sign") in signs: counts[name] += 1
+    archetypes = {"огонь": "инициатор", "земля": "созидатель", "воздух": "исследователь", "вода": "хранитель"}
+    dominant = max(counts, key=counts.get) if any(counts.values()) else None
+    return {"elements": counts, "archetype": archetypes[dominant] if dominant else None, "note": "Баланс учитывает по одному голосу каждой планеты; это символическая модель, а не характеристика личности."}
 TAROT_TOPICS = [
     {"id": "feelings", "title": "Отношения · чувства партнёра", "question": "Что партнёр чувствует ко мне и какова истинная динамика между нами?"},
     {"id": "future_relationship", "title": "Перспектива отношений", "question": "К чему приведут эти отношения и как они будут развиваться?"},
@@ -830,7 +958,22 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/lunar":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             requested = query.get("date", [date.today().isoformat()])[0]
-            self.send_json(200, lunar_calendar_day(date.fromisoformat(requested)))
+            lunar = lunar_calendar_day(date.fromisoformat(requested))
+            lunar["reflection"] = LUNAR_REFLECTIONS[LUNAR_PHASES.index(lunar["phase"])]
+            self.send_json(200, lunar)
+        elif path == "/api/sky-overview":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            birth = query.get("birthDate", [""])[0]
+            start = date.fromisoformat(query.get("start", [date.today().isoformat()])[0])
+            self.send_json(200, sky_overview(date.fromisoformat(birth) if birth else None, start))
+        elif path == "/api/elements":
+            user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+            chart = read_data().get("users", {}).get(str(user["id"]), {}).get("chart", {})
+            self.send_json(200, element_balance(chart))
+        elif path == "/api/journal":
+            user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+            entries = read_data().get("users", {}).get(str(user["id"]), {}).get("journal", [])
+            self.send_json(200, {"entries": entries})
         elif path == "/api/access":
             telegram_user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
             admin = is_admin_telegram_user(telegram_user)
@@ -979,7 +1122,21 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         try:
             payload = self.payload()
-            if path == "/api/forecast/day":
+            if path == "/api/journal":
+                user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
+                mood = str(payload.get("mood", "")).strip()[:40]
+                dream = str(payload.get("dream", "")).strip()[:2000]
+                reflection = str(payload.get("reflection", "")).strip()[:2000]
+                if not any((mood, dream, reflection)):
+                    raise ValueError("Добавьте запись или отметьте настроение")
+                data = read_data()
+                profile = data["users"].setdefault(str(user["id"]), {})
+                entry = {"date": date.today().isoformat(), "mood": mood, "dream": dream, "reflection": reflection, "moon": lunar_calendar_day(date.today())["phase"]}
+                profile.setdefault("journal", []).append(entry)
+                profile["journal"] = profile["journal"][-365:]
+                write_data(data)
+                self.send_json(200, entry)
+            elif path == "/api/forecast/day":
                 chart = payload.get("chart")
                 if not isinstance(chart, dict) or not chart.get("birthDate"):
                     raise ValueError("Сначала постройте натальную карту")

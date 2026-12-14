@@ -45,8 +45,17 @@ function showView(view) {
   document.querySelectorAll(".view").forEach((item) => item.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
   document.querySelectorAll(".bottom-nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  if (view === "daily") renderDaily(); if (view === "chart") renderChart(); if (view === "numbers") renderNumbers(); if (view === "lunar") renderLunar(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
+  if (view === "daily") renderDaily(); if (view === "chart") { renderChart(); renderElements(); } if (view === "numbers") renderNumbers(); if (view === "lunar") renderLunar(); if (view === "journal") renderJournal(); if (view === "tarot") renderTarot(); if (view === "profile") renderProfile();
   window.scrollTo({top: 0, behavior: "smooth"});
+}
+
+function renderElements() {
+  if (!state.chart?.planets?.length) return;
+  const groups = {Огонь:['Овен','Лев','Стрелец'], Земля:['Телец','Дева','Козерог'], Воздух:['Близнецы','Весы','Водолей'], Вода:['Рак','Скорпион','Рыбы']};
+  const rows = Object.entries(groups).map(([element, signs]) => `<div class="element-row"><span>${element}</span><strong>${state.chart.planets.filter(planet => signs.includes(planet.sign)).length}</strong></div>`).join('');
+  const strongest = Object.entries(groups).sort((a,b) => state.chart.planets.filter(p => b[1].includes(p.sign)).length - state.chart.planets.filter(p => a[1].includes(p.sign)).length)[0][0];
+  const archetypes = {Огонь:'Инициатор', Земля:'Созидатель', Воздух:'Исследователь', Вода:'Хранитель'};
+  $('#view-chart').insertAdjacentHTML('beforeend', `<div class="card"><div class="section-heading"><span class="step">СТИХИИ</span><h2>Баланс карты</h2></div>${rows}<p>Ведущий архетип: <strong>${archetypes[strongest]}</strong></p><p class="hint">Каждая планета учитывается один раз. Это символическая модель.</p></div>`);
 }
 
 let lunarDate = new Date().toLocaleDateString('sv-SE');
@@ -57,14 +66,47 @@ async function renderLunar() {
     const response = await fetch(`/api/lunar?date=${encodeURIComponent(lunarDate)}`);
     if (!response.ok) throw new Error('Не удалось получить лунные данные');
     const data = await response.json();
-    target.querySelector('.lunar-panel').innerHTML = `<div class="lunar-date"><button type="button" data-shift="-1" aria-label="Предыдущий день">←</button><strong>${escapeHtml(new Date(lunarDate + 'T12:00:00').toLocaleDateString('ru-RU', {day:'numeric', month:'long', year:'numeric'}))}</strong><button type="button" data-shift="1" aria-label="Следующий день">→</button></div><div class="lunar-orb">☾</div><h3>${escapeHtml(data.phase)}</h3><p>Луна в знаке ${escapeHtml(data.moonSign)} · ${escapeHtml(data.moonDegree)}°</p><p>Освещённость около ${escapeHtml(data.illumination)}%</p><small>Положение рассчитано на ${escapeHtml(data.calculationTime)}. Фаза и освещённость приблизительные.</small>`;
+    target.querySelector('.lunar-panel').innerHTML = `<div class="lunar-date"><button type="button" data-shift="-1" aria-label="Предыдущий день">←</button><strong>${escapeHtml(new Date(lunarDate + 'T12:00:00').toLocaleDateString('ru-RU', {day:'numeric', month:'long', year:'numeric'}))}</strong><button type="button" data-shift="1" aria-label="Следующий день">→</button></div><div class="lunar-orb">☾</div><h3>${escapeHtml(data.phase)}</h3><p>${escapeHtml(data.lunarDay)}-й лунный день · Луна в знаке ${escapeHtml(data.moonSign)} · ${escapeHtml(data.moonDegree)}°</p><p>Освещённость около ${escapeHtml(data.illumination)}%</p><p class="lunar-reflection">${escapeHtml(data.reflection)}</p><small>Положение рассчитано на ${escapeHtml(data.calculationTime)}. Фаза и освещённость приблизительные.</small>`;
     target.querySelectorAll('[data-shift]').forEach(button => button.addEventListener('click', () => {
       const date = new Date(lunarDate + 'T12:00:00');
       date.setDate(date.getDate() + Number(button.dataset.shift));
       lunarDate = date.toLocaleDateString('sv-SE');
       renderLunar();
     }));
+    target.insertAdjacentHTML('beforeend', `<div class="card" id="sky-overview">Загружаем события года…</div>`);
+    renderSkyOverview();
   } catch (error) { target.querySelector('.lunar-panel').textContent = error.message; }
+}
+
+async function renderSkyOverview() {
+  const target = $('#sky-overview');
+  try {
+    const birthDate = state.chart?.birthDate || '';
+    const response = await fetch(`/api/sky-overview?start=${encodeURIComponent(lunarDate)}&birthDate=${encodeURIComponent(birthDate)}`);
+    if (!response.ok) throw new Error('События временно недоступны');
+    const data = await response.json();
+    const events = data.lunarEvents.slice(0, 8).map(item => `<li>${escapeHtml(item.date)} · ${escapeHtml(item.kind)}${item.natalSector ? ` · сектор ${escapeHtml(item.natalSector)}` : ''}</li>`).join('');
+    const retro = data.retrograde.flatMap(item => item.periods.slice(0, 2).map(period => `<li>${escapeHtml(item.planet)}: ${escapeHtml(period.from)} — ${escapeHtml(period.to)}</li>`)).join('');
+    const eclipses = data.eclipses.map(item => `<li>${escapeHtml(item.atUtc)} · ${escapeHtml(item.kind)}${item.natalSector ? ` · сектор ${escapeHtml(item.natalSector)}` : ''}</li>`).join('');
+    const planets = data.solarReturn ? Object.entries(data.solarReturn.planets).map(([name, value]) => `${escapeHtml(name)} ${escapeHtml(value)}°`).join(' · ') : '';
+    target.innerHTML = `<h2>События ближайшего года</h2><h3>Лунные события</h3><ul>${events}</ul>${birthDate ? '<p class="hint">Секторы условные, относительно Солнца рождения.</p>' : ''}<h3>Затмения</h3><ul>${eclipses}</ul><p class="hint">Указаны глобальные события; видимость зависит от места.</p><h3>Ретроградные периоды</h3><ul>${retro}</ul>${data.solarReturn ? `<h3>Возвращения</h3><p>Соляр: ${escapeHtml(data.solarReturn.atUtc)}<br>Лунное возвращение: ${escapeHtml(data.lunarReturn.atUtc)}</p><p>${planets}</p><p class="hint">${escapeHtml(data.returnNote)}</p>` : ''}`;
+  } catch (error) { target.textContent = error.message; }
+}
+
+async function renderJournal() {
+  const target = $('#view-journal');
+  target.innerHTML = `<div class="result-header"><p class="eyebrow">ДНЕВНИК</p><h2>Сны и настроение</h2><p>Замечайте свои состояния рядом с фазами Луны</p></div><form id="journal-form" class="card"><label>Настроение<select name="mood"><option value="">Выберите</option><option>Спокойствие</option><option>Радость</option><option>Тревога</option><option>Усталость</option><option>Вдохновение</option></select></label><label>Сон<textarea name="dream" rows="3" maxlength="2000"></textarea></label><label>Мысль дня<textarea name="reflection" rows="3" maxlength="2000"></textarea></label><button class="primary-button">Сохранить запись</button></form><div id="journal-history" class="card">Загружаем записи…</div><div class="disclaimer">Вся информация носит развлекательный характер и не является профессиональной консультацией.</div>`;
+  if (!telegram?.initData) { $('#journal-history').textContent = 'Дневник доступен после открытия приложения в Telegram.'; $('#journal-form').hidden = true; return; }
+  $('#journal-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const payload = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const response = await apiFetch('/api/journal', {method:'POST', body:JSON.stringify(payload)});
+    if (!response.ok) { alert((await response.json()).error || 'Не удалось сохранить запись'); return; }
+    renderJournal();
+  });
+  const response = await apiFetch('/api/journal');
+  const data = await response.json();
+  $('#journal-history').innerHTML = `<h3>История</h3>${(data.entries || []).slice().reverse().map(entry => `<article class="journal-entry"><strong>${escapeHtml(entry.date)} · ${escapeHtml(entry.moon)}</strong><p>${escapeHtml(entry.mood)}</p><p>${escapeHtml(entry.dream)}</p><p>${escapeHtml(entry.reflection)}</p></article>`).join('') || '<p>Записей пока нет.</p>'}`;
 }
 
 function renderDaily() {
