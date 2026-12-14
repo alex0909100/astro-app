@@ -98,12 +98,13 @@ async def subscribe(message: Message, bot: Bot) -> None:
         payload=f"subscription:monthly:{message.from_user.id}",
         currency="XTR",
         prices=[LabeledPrice(label="Месячная подписка", amount=MONTHLY_STARS)],
+        subscription_period=2592000,
     )
 
 
 @router.pre_checkout_query()
 async def pre_checkout(query: PreCheckoutQuery) -> None:
-    valid = query.invoice_payload.startswith("subscription:monthly:")
+    valid = query.invoice_payload == f"subscription:monthly:{query.from_user.id}"
     await query.answer(ok=valid, error_message=None if valid else "Некорректный счёт")
 
 
@@ -114,11 +115,13 @@ async def successful_payment(message: Message) -> None:
         "userId": str(message.from_user.id),
         "plan": "monthly",
         "telegramPaymentChargeId": payment.telegram_payment_charge_id,
+        "invoicePayload": payment.invoice_payload,
+        "subscriptionExpirationDate": payment.subscription_expiration_date,
     }
     request = urllib.request.Request(
         f"{APP_API_URL}/api/subscribe",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "X-Bot-Token": os.environ["BOT_TOKEN"]},
     )
     with urllib.request.urlopen(request, timeout=10):
         pass

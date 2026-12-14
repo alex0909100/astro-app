@@ -20,3 +20,10 @@ with urllib.request.urlopen(request, timeout=10) as response:
     data = json.loads(response.read())
     print("total_users=" + str(data["totalUsers"]))
     print("active_users=" + str(data["activeUsers"]))
+users_request = urllib.request.Request(
+    os.environ["WEB_APP_URL"].rstrip("/") + "/admin/users",
+    headers={"X-Telegram-Init-Data": urllib.parse.urlencode(values)},
+)
+with urllib.request.urlopen(users_request, timeout=10) as response:
+    users = json.loads(response.read())["users"]
+    print("non_admin_users=" + str(sum(str(item["telegramId"]) != str(user_id) for item in users)))

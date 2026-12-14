@@ -7,7 +7,7 @@ telegram?.ready();
 telegram?.expand();
 if (telegram?.initData) {
   apiFetch("/api/access").then((response) => response.json()).then((access) => {
-    if (access.isAdmin) {
+    if (access.subscription) {
       state.subscription = access.subscription;
       localStorage.setItem("astroSubscription", JSON.stringify(state.subscription));
       if (state.chart) renderProfile();
@@ -326,10 +326,26 @@ async function subscribe() {
   if (telegram?.initData) {
     const invoiceResponse = await apiFetch("/api/invoice", {method: "POST", body: JSON.stringify({userId: state.userId})});
     const invoice = await invoiceResponse.json();
-    telegram.openInvoice(invoice.invoiceUrl, (status) => { if (status === "paid") activateSubscription(); });
+    if (!invoiceResponse.ok) return alert(invoice.error || 'Не удалось создать счёт');
+    telegram.openInvoice(invoice.invoiceUrl, (status) => { if (status === "paid") refreshPaidSubscription(); });
     return;
   }
   await activateSubscription();
+}
+async function refreshPaidSubscription() {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const response = await apiFetch('/api/access');
+    if (!response.ok) continue;
+    const access = await response.json();
+    if (access.subscription) {
+      state.subscription = access.subscription;
+      localStorage.setItem('astroSubscription', JSON.stringify(state.subscription));
+      renderProfile();
+      return;
+    }
+  }
+  alert('Оплата принята. Доступ обновится после подтверждения Telegram; откройте приложение снова через минуту.');
 }
 async function activateSubscription() { const response = await apiFetch("/api/subscribe", {method: "POST", body: JSON.stringify({userId: state.userId, plan: "monthly"})}); state.subscription = await response.json(); localStorage.setItem("astroSubscription", JSON.stringify(state.subscription)); await track("subscription_started"); renderProfile(); }
 async function compareCompatibility() { const secondDate = $("#compat-date").value; if (!state.chart || !secondDate) return alert("Выберите дату рождения второго человека."); const response = await fetch("/api/compatibility", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({first: {birthDate: state.chart.birthDate}, second: {birthDate: secondDate}})}); const data = await response.json(); $("#compat-result").innerHTML = `<div class="compat-result"><strong>${data.score}%</strong><p>${data.summary}</p><small>${data.disclaimer}</small></div>`; }

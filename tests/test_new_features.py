@@ -45,10 +45,12 @@ class NewFeatureTests(unittest.TestCase):
         values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
         return urllib.parse.urlencode(values)
 
-    def request(self, path, user_id=None, payload=None, method=None):
+    def request(self, path, user_id=None, payload=None, method=None, extra_headers=None):
         headers = {"Content-Type": "application/json"}
         if user_id:
             headers["X-Telegram-Init-Data"] = self.auth(user_id)
+        if extra_headers:
+            headers.update(extra_headers)
         body = json.dumps(payload).encode() if payload is not None else None
         request = urllib.request.Request(self.base + path, data=body, headers=headers, method=method)
         try:
@@ -72,7 +74,7 @@ class NewFeatureTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(events["days"]), 31)
         data = app.read_data()
-        data["users"]["101"] = {"chart": {"birthDate": "1990-01-01"}}
+        data["users"]["101"] = {"chart": {"birthDate": "1990-01-01"}, "subscription": {"status": "active", "permanent": True}}
         app.write_data(data)
         status, created = self.request("/api/invitations", 101, {})
         self.assertEqual(status, 200)
@@ -94,7 +96,7 @@ class NewFeatureTests(unittest.TestCase):
 
     def test_forecast_history_and_feedback(self):
         data = app.read_data()
-        data["users"]["101"] = {"chart": {"birthDate": "1990-01-01"}}
+        data["users"]["101"] = {"chart": {"birthDate": "1990-01-01"}, "subscription": {"status": "active", "permanent": True}}
         app.write_data(data)
         original = app.ai_forecast
         app.ai_forecast = lambda chart, period, name: {"text": "Тестовый прогноз", "period": period}
@@ -134,6 +136,17 @@ class NewFeatureTests(unittest.TestCase):
         saved = app.read_data()["users"]
         self.assertNotIn("101", saved)
         self.assertIn("202", saved)
+
+    def test_subscription_requires_confirmed_bot_payment_and_is_idempotent(self):
+        payment = {"userId": "101", "plan": "monthly", "invoicePayload": "subscription:monthly:101", "telegramPaymentChargeId": "charge-1"}
+        status, _ = self.request("/api/subscribe", payload=payment)
+        self.assertEqual(status, 403)
+        headers = {"X-Bot-Token": os.environ["BOT_TOKEN"]}
+        status, first = self.request("/api/subscribe", payload=payment, extra_headers=headers)
+        self.assertEqual(status, 200)
+        status, second = self.request("/api/subscribe", payload=payment, extra_headers=headers)
+        self.assertEqual(first, second)
+        self.assertEqual(app.read_data()["paymentCharges"], ["charge-1"])
 
 
 if __name__ == "__main__":

@@ -1051,8 +1051,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/access":
             telegram_user = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
             admin = is_admin_telegram_user(telegram_user)
-            register_user(telegram_user, "mini_app")
-            self.send_json(200, {"isAdmin": admin, "subscription": admin_subscription() if admin else None})
+            user = register_user(telegram_user, "mini_app")
+            subscription = admin_subscription() if admin else user.get("subscription")
+            self.send_json(200, {"isAdmin": admin, "subscription": subscription if is_active_subscription(subscription) else None})
         elif path == "/api/tarot/topics":
             self.send_json(200, {"topics": TAROT_TOPICS, "spreads": TAROT_SPREADS, "decks": ["classic", "midnight", "gold"], "disclaimer": TAROT_DISCLAIMER})
         elif path.startswith("/api/tarot/history"):
@@ -1095,6 +1096,9 @@ class Handler(BaseHTTPRequestHandler):
             chart = user.get("chart")
             if not chart:
                 self.send_json(400, {"error": "Сначала постройте натальную карту"})
+                return
+            if telegram_user and not (is_admin_telegram_user(telegram_user) or is_active_subscription(user.get("subscription"))):
+                self.send_json(402, {"error": "Для персонального прогноза нужна подписка"})
                 return
             try:
                 result = ai_forecast(chart, path.rsplit("/", 1)[-1], user.get("firstName", ""))
@@ -1278,6 +1282,9 @@ class Handler(BaseHTTPRequestHandler):
                 chart = user.get("chart") if member else payload.get("chart")
                 if not isinstance(chart, dict) or not chart.get("birthDate"):
                     raise ValueError("Сначала постройте натальную карту")
+                if member and not (is_admin_telegram_user(member) or is_active_subscription(user.get("subscription"))):
+                    self.send_json(402, {"error": "Для персонального прогноза нужна подписка"})
+                    return
                 result = ai_forecast(chart, "day", str(user.get("firstName", "") if member else payload.get("firstName", "")))
                 if member:
                     record_id = hashlib.sha256(f"{member['id']}:day:{date.today().isoformat()}".encode()).hexdigest()[:16]
@@ -1374,25 +1381,39 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/compatibility":
                 self.send_json(200, compatibility(payload["first"], payload["second"]))
             elif path == "/api/subscribe":
-                user_id = payload.get("userId", "local")
+                if os.getenv("BOT_TOKEN") and self.headers.get("X-Bot-Token") != os.environ["BOT_TOKEN"]:
+                    raise PermissionError("Подписка активируется только после подтверждения оплаты")
+                user_id = str(payload.get("userId", "local"))
+                charge_id = str(payload.get("telegramPaymentChargeId", ""))
+                if os.getenv("BOT_TOKEN") and (not charge_id or payload.get("invoicePayload") != f"subscription:monthly:{user_id}"):
+                    raise ValueError("Некорректное подтверждение платежа")
                 data = read_data()
+                if charge_id and charge_id in data.setdefault("paymentCharges", []):
+                    self.send_json(200, data["users"].get(user_id, {}).get("subscription", {}))
+                    return
+                expires = datetime.utcnow() + timedelta(days=30)
+                if payload.get("subscriptionExpirationDate"):
+                    expires = datetime.fromtimestamp(int(payload["subscriptionExpirationDate"]), timezone.utc).replace(tzinfo=None)
                 data["users"].setdefault(user_id, {})["subscription"] = {
                     "plan": payload.get("plan", "monthly"), "status": "active",
-                    "expiresAt": (datetime.utcnow() + timedelta(days=30)).isoformat(),
-                    "paymentMode": "demo-stars",
+                    "expiresAt": expires.isoformat(),
+                    "paymentMode": "telegram-stars" if charge_id else "demo-stars",
                 }
+                if charge_id:
+                    data["paymentCharges"].append(charge_id)
                 write_data(data)
-                self.send_json(200, {"status": "active", "plan": payload.get("plan", "monthly"), "expiresAt": data["users"][user_id]["subscription"]["expiresAt"], "paymentMode": "demo-stars"})
+                self.send_json(200, data["users"][user_id]["subscription"])
             elif path == "/api/invoice":
                 if not os.getenv("BOT_TOKEN"):
                     raise ValueError("BOT_TOKEN is not configured")
-                user_id = str(payload.get("userId", "local"))
+                user_id = str(validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))["id"])
                 request_body = json.dumps({
                     "title": "Astro App · месяц",
                     "description": "Персональные прогнозы, совместимость и ежедневные подсказки.",
                     "payload": f"subscription:monthly:{user_id}",
                     "currency": "XTR",
                     "prices": [{"label": "Месячная подписка", "amount": int(os.getenv("MONTHLY_STARS", "300"))}],
+                    "subscription_period": 2592000,
                 }).encode()
                 request = urllib.request.Request(
                     f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/createInvoiceLink",
