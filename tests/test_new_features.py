@@ -82,6 +82,31 @@ class NewFeatureTests(unittest.TestCase):
             if old_admin is None: os.environ.pop("ADMIN_TELEGRAM_ID", None)
             else: os.environ["ADMIN_TELEGRAM_ID"] = old_admin
 
+    def test_browser_admin_login_and_session(self):
+        old_password = os.environ.get("ADMIN_PASSWORD")
+        os.environ["ADMIN_PASSWORD"] = "long-test-admin-password"
+        try:
+            status, session = self.request("/admin/session")
+            self.assertEqual(status, 200)
+            self.assertFalse(session["authenticated"])
+            status, _ = self.request("/admin/login", payload={"password": "wrong"})
+            self.assertEqual(status, 401)
+            login = urllib.request.Request(self.base + "/admin/login", data=json.dumps({"password": os.environ["ADMIN_PASSWORD"]}).encode(), headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(login) as response:
+                cookie = response.headers["Set-Cookie"]
+                self.assertIn("HttpOnly", cookie)
+                self.assertIn("SameSite=Strict", cookie)
+            session_request = urllib.request.Request(self.base + "/admin/session", headers={"Cookie": cookie.split(";", 1)[0]})
+            with urllib.request.urlopen(session_request) as response:
+                self.assertTrue(json.loads(response.read())["authenticated"])
+            status, stats = self.request("/admin/stats", extra_headers={"Cookie": cookie.split(";", 1)[0]})
+            self.assertEqual(status, 200)
+            status, _ = self.request("/admin/feedback/status", payload={"messageId": "x", "status": "closed"}, extra_headers={"Cookie": cookie.split(";", 1)[0], "Origin": "https://evil.example"})
+            self.assertEqual(status, 403)
+        finally:
+            if old_password is None: os.environ.pop("ADMIN_PASSWORD", None)
+            else: os.environ["ADMIN_PASSWORD"] = old_password
+
     def request(self, path, user_id=None, payload=None, method=None, extra_headers=None):
         headers = {"Content-Type": "application/json"}
         if user_id:

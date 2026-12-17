@@ -6,7 +6,8 @@
   <link rel="stylesheet" href="/admin.css"><script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
-  <div class="admin-app">
+  <div id="login-screen" class="login-screen" hidden><form id="login-form" class="login-card"><div class="brand-symbol">✦</div><p class="eyebrow">ASTROLOG NM · FOREST COSMOS</p><h1>Вход в панель</h1><p>Управление приложением доступно администратору.</p><label>Пароль администратора<input id="admin-password" type="password" autocomplete="current-password" required></label><button id="login-button" type="submit">Войти</button><p id="login-error" role="alert"></p><a href="/">← Вернуться в приложение</a></form></div>
+  <div id="admin-app" class="admin-app" hidden>
     <aside class="sidebar">
       <div class="brand"><span class="brand-symbol">✦</span><div><strong>ASTROLOG NM</strong><small>ПАНЕЛЬ УПРАВЛЕНИЯ</small></div></div>
       <nav aria-label="Разделы панели">
@@ -17,6 +18,7 @@
         <button data-tab="admins">⚙ <span>Администраторы</span></button>
       </nav>
       <a class="open-app" href="/">← Открыть приложение</a>
+      <button id="logout" class="logout" type="button">Выйти</button>
     </aside>
     <main class="content">
       <header class="topbar"><div><p class="eyebrow">ASTROLOG NM · FOREST COSMOS</p><h1 id="page-title">Обзор</h1><p id="page-subtitle">Пользователи и обращения</p></div><button id="refresh" type="button">↻ Обновить</button></header>

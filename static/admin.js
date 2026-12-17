@@ -79,5 +79,22 @@ $("search").addEventListener("input",renderUsers); $("user-filter").addEventList
 $("close-dialog").addEventListener("click",()=>$("reply-dialog").close()); $("cancel-reply").addEventListener("click",()=>$("reply-dialog").close());
 $("reply-form").addEventListener("submit",async event=>{ event.preventDefault(); const button=$("send-reply"); button.disabled=true; try { await api("/admin/feedback",{method:"POST",body:JSON.stringify({userId:$("reply-user").value,messageId:$("reply-message-id").value,message:$("reply-text").value.trim()})}); $("reply-text").value=""; $("reply-dialog").close(); await load(); } catch(error) { status(error.message,true); } finally { button.disabled=false; } });
 $("admin-form").addEventListener("submit",async event=>{ event.preventDefault(); try { await api("/admin/admins",{method:"POST",body:JSON.stringify({telegramId:$("admin-id").value.trim()})}); $("admin-id").value=""; await load(); } catch(error) { status(error.message,true); } });
-load();
-setInterval(() => { if (!document.hidden && !$("reply-dialog").open) load(); }, 20000);
+async function initialize() {
+  try {
+    const session=await api("/admin/session");
+    $("admin-app").hidden=!session.authenticated;
+    $("login-screen").hidden=session.authenticated;
+    $("logout").hidden=session.adminId!=="web-admin";
+    if(session.authenticated) await load();
+    else if(!session.passwordConfigured) $("login-error").textContent="Вход в браузере ещё не настроен. Откройте /admin через бота.";
+  } catch(error) { $("login-screen").hidden=false; $("login-error").textContent=error.message; }
+}
+$("login-form").addEventListener("submit",async event=>{
+  event.preventDefault(); const button=$("login-button"); button.disabled=true; $("login-error").textContent="";
+  try { await api("/admin/login",{method:"POST",body:JSON.stringify({password:$("admin-password").value})}); $("admin-password").value=""; await initialize(); }
+  catch(error) { $("login-error").textContent=error.message; }
+  finally { button.disabled=false; }
+});
+$("logout").addEventListener("click",async()=>{ try { await api("/admin/logout",{method:"POST",body:"{}"}); $("admin-app").hidden=true; $("login-screen").hidden=false; } catch(error) { status(error.message,true); } });
+initialize();
+setInterval(() => { if (!document.hidden && !$("admin-app").hidden && !$("reply-dialog").open) load(); }, 20000);

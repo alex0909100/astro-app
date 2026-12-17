@@ -27,6 +27,8 @@ ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
 DATA_FILE = ROOT / "astro_data.json"
 DATA_LOCK = Lock()
+ADMIN_LOGIN_LOCK = Lock()
+ADMIN_LOGIN_ATTEMPTS: dict[str, tuple[int, float]] = {}
 DISCLAIMER = "Вся информация носит развлекательный характер и не является профессиональной консультацией."
 
 
@@ -656,7 +658,50 @@ def cache_ai_text(cache_key: str, system_prompt: str, user_prompt: str, max_toke
     return text, False
 
 
+def admin_session_secret() -> bytes:
+    secret = os.getenv("ADMIN_SESSION_SECRET") or os.getenv("BOT_TOKEN", "")
+    return ("astro-admin-session:" + secret).encode() if secret else b""
+
+
+def admin_cookie(handler: BaseHTTPRequestHandler) -> str:
+    return next((part.strip().split("=", 1)[1] for part in handler.headers.get("Cookie", "").split(";") if part.strip().startswith("astro_admin=")), "")
+
+
+def valid_admin_session(handler: BaseHTTPRequestHandler) -> bool:
+    token = admin_cookie(handler)
+    secret = admin_session_secret()
+    if not token or not secret or not os.getenv("ADMIN_PASSWORD"):
+        return False
+    parts = token.split(".")
+    if len(parts) != 3 or not parts[0].isdigit() or int(parts[0]) <= int(datetime.now(timezone.utc).timestamp()):
+        return False
+    expected = hmac.new(secret, f"{parts[0]}.{parts[1]}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(parts[2], expected)
+
+
+def admin_session_cookie() -> str:
+    expires = int(datetime.now(timezone.utc).timestamp()) + 12 * 3600
+    raw = f"{expires}.{secrets.token_urlsafe(24)}"
+    signature = hmac.new(admin_session_secret(), raw.encode(), hashlib.sha256).hexdigest()
+    return f"astro_admin={raw}.{signature}; HttpOnly; Secure; SameSite=Strict; Path=/admin; Max-Age=43200"
+
+
+def admin_origin_valid(handler: BaseHTTPRequestHandler) -> bool:
+    origin = handler.headers.get("Origin", "")
+    if not origin:
+        return True
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        return parsed.scheme in ("http", "https") and parsed.netloc == handler.headers.get("Host", "")
+    except ValueError:
+        return False
+
+
 def require_admin(handler: BaseHTTPRequestHandler) -> dict:
+    if valid_admin_session(handler):
+        if handler.command != "GET" and not admin_origin_valid(handler):
+            raise PermissionError("Invalid request origin")
+        return {"id": "web-admin"}
     configured_ids = admin_ids()
     if not configured_ids:
         raise ValueError("ADMIN_TELEGRAM_ID is not configured")
@@ -985,12 +1030,14 @@ def ai_forecast(chart: dict, period: str, user_name: str = "") -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_json(self, status: int, payload: dict) -> None:
+    def send_json(self, status: int, payload: dict, headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1132,6 +1179,12 @@ class Handler(BaseHTTPRequestHandler):
                     user["forecastHistory"] = history[-90:]
                     write_data(data)
             self.send_json(200, result)
+        elif path == "/admin/session":
+            try:
+                admin = require_admin(self)
+                self.send_json(200, {"authenticated": True, "adminId": str(admin["id"])})
+            except (PermissionError, ValueError):
+                self.send_json(200, {"authenticated": False, "passwordConfigured": bool(os.getenv("ADMIN_PASSWORD"))})
         elif path == "/admin/stats":
             try:
                 admin = require_admin(self)
@@ -1227,7 +1280,7 @@ class Handler(BaseHTTPRequestHandler):
             }
             stored = [{"telegramId": str(key), "source": "database"} for key in data.get("admins", {})]
             self.send_json(200, {"admins": [{"telegramId": value, "source": "environment", "protected": value == os.getenv("ADMIN_TELEGRAM_ID")} for value in sorted(env_ids)] + stored, "requestedBy": str(admin["id"])})
-        elif path == "/admin":
+        elif path in ("/admin", "/admin/"):
             self.send_file(STATIC / "admin.html")
         else:
             relative = "index.html" if path == "/" else path.removeprefix("/")
@@ -1241,7 +1294,31 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         try:
             payload = self.payload()
-            if path == "/api/ask-chart":
+            if path == "/admin/login":
+                if not admin_origin_valid(self):
+                    raise PermissionError("Invalid request origin")
+                configured = os.getenv("ADMIN_PASSWORD", "")
+                if not configured or not admin_session_secret():
+                    self.send_json(503, {"error": "Вход по паролю ещё не настроен"})
+                    return
+                address = self.client_address[0]
+                now = datetime.now(timezone.utc).timestamp()
+                with ADMIN_LOGIN_LOCK:
+                    count, blocked_until = ADMIN_LOGIN_ATTEMPTS.get(address, (0, 0))
+                    if blocked_until > now:
+                        self.send_json(429, {"error": "Слишком много попыток. Попробуйте через 15 минут"})
+                        return
+                    supplied = str(payload.get("password", ""))[:256]
+                    if not hmac.compare_digest(supplied, configured):
+                        count += 1
+                        ADMIN_LOGIN_ATTEMPTS[address] = (0, now + 900) if count >= 5 else (count, 0)
+                        self.send_json(401, {"error": "Неверный пароль"})
+                        return
+                    ADMIN_LOGIN_ATTEMPTS.pop(address, None)
+                self.send_json(200, {"ok": True}, {"Set-Cookie": admin_session_cookie()})
+            elif path == "/admin/logout":
+                self.send_json(200, {"ok": True}, {"Set-Cookie": "astro_admin=; HttpOnly; Secure; SameSite=Strict; Path=/admin; Max-Age=0"})
+            elif path == "/api/ask-chart":
                 member = validate_telegram_init_data(self.headers.get("X-Telegram-Init-Data", ""))
                 chart = read_data().get("users", {}).get(str(member["id"]), {}).get("chart")
                 if not chart: raise ValueError("Сначала постройте натальную карту")
