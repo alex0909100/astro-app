@@ -1154,7 +1154,9 @@ class Handler(BaseHTTPRequestHandler):
                 subscription = user.get("subscription") or {}
                 if is_active_subscription(subscription):
                     vip.append(user)
-            self.send_json(200, {"totalUsers": len(users), "activeUsers": sum(user_is_active(u, cutoff) for u in users), "vipUsers": len(vip), "registrations": [{"date": day, "count": count} for day, count in sorted(registrations.items())], "adminId": str(admin["id"])})
+            messages = data.get("feedback_messages", [])
+            invitations = list(data.get("invitations", {}).values())
+            self.send_json(200, {"totalUsers": len(users), "activeUsers": sum(user_is_active(u, cutoff) for u in users), "vipUsers": len(vip), "withChart": sum(bool(u.get("chart")) for u in users), "newMessages": sum(m.get("status", "new") == "new" for m in messages), "totalMessages": len(messages), "pendingInvitations": sum(i.get("status") == "pending" for i in invitations), "registrations": [{"date": day, "count": count} for day, count in sorted(registrations.items())], "adminId": str(admin["id"])})
         elif path == "/admin/users":
             try:
                 require_admin(self)
@@ -1194,7 +1196,20 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 self.send_json(503, {"error": str(error)})
                 return
-            self.send_json(200, {"messages": read_data().get("feedback_messages", [])})
+            data = read_data()
+            messages = data.get("feedback_messages", [])
+            users = data.get("users", {})
+            self.send_json(200, {"messages": [{**item, "firstName": users.get(str(item.get("userId")), {}).get("firstName", "")} for item in messages]})
+        elif path == "/admin/actions":
+            try:
+                require_admin(self)
+            except PermissionError as error:
+                self.send_json(403, {"error": str(error)})
+                return
+            except ValueError as error:
+                self.send_json(503, {"error": str(error)})
+                return
+            self.send_json(200, {"actions": read_data().get("admin_actions", [])[-100:][::-1]})
         elif path == "/admin/admins":
             try:
                 admin = require_admin(self)
@@ -1406,7 +1421,35 @@ class Handler(BaseHTTPRequestHandler):
                 write_data(data)
                 admin_id = os.getenv("ADMIN_TELEGRAM_ID")
                 if admin_id:
-                    telegram_api("sendMessage", {"chat_id": admin_id, "text": f"Новое сообщение от пользователя {sender_id} (@{sender.get('username', 'без username')}):\n\n{message}"})
+                    try:
+                        telegram_api("sendMessage", {"chat_id": admin_id, "text": f"Новое сообщение от пользователя {sender_id} (@{sender.get('username', 'без username')}):\n\n{message}"})
+                    except (OSError, ValueError):
+                        pass
+                self.send_json(200, {"ok": True})
+            elif path == "/api/bot-feedback":
+                expected = os.getenv("BOT_TOKEN", "")
+                if not expected or not hmac.compare_digest(self.headers.get("X-Bot-Token", ""), expected):
+                    raise PermissionError("Bot access denied")
+                sender_id = str(payload.get("userId", ""))
+                message = str(payload.get("message", "")).strip()
+                if not sender_id.isdigit() or not message or len(message) > 2000:
+                    raise ValueError("Invalid sender or message")
+                data = read_data()
+                sender = data.get("users", {}).get(sender_id, {})
+                if not sender:
+                    raise ValueError("User not found")
+                data.setdefault("feedback_messages", []).append({
+                    "id": hashlib.sha256(f"{sender_id}:{datetime.now(timezone.utc).isoformat()}".encode()).hexdigest()[:16],
+                    "userId": sender_id, "username": sender.get("username", ""),
+                    "message": message, "status": "new", "source": "bot", "createdAt": datetime.now(timezone.utc).isoformat(),
+                })
+                write_data(data)
+                admin_id = os.getenv("ADMIN_TELEGRAM_ID")
+                if admin_id and admin_id != sender_id:
+                    try:
+                        telegram_api("sendMessage", {"chat_id": admin_id, "text": f"Новое сообщение от пользователя {sender_id} (@{sender.get('username', 'без username')}):\n\n{message}"})
+                    except (OSError, ValueError):
+                        pass
                 self.send_json(200, {"ok": True})
             elif path == "/api/interpretation":
                 self.send_json(200, {"text": make_interpretation(payload["chart"], payload.get("kind", "day")), "cached": True})
@@ -1528,14 +1571,35 @@ class Handler(BaseHTTPRequestHandler):
                 message = str(payload.get("message", "")).strip()
                 if not target or not message or len(message) > 2000:
                     raise ValueError("userId and message are required")
-                telegram_api("sendMessage", {"chat_id": target, "text": message})
                 data = read_data()
+                if target not in data.get("users", {}):
+                    raise ValueError("User not found")
+                selected_id = str(payload.get("messageId", ""))
+                if selected_id and not any(item.get("id") == selected_id and item.get("userId") == target for item in data.get("feedback_messages", [])):
+                    raise ValueError("Message not found for this user")
+                telegram_api("sendMessage", {"chat_id": target, "text": message})
                 for item in data.setdefault("feedback_messages", []):
-                    if item.get("userId") == target and item.get("status") == "new":
+                    if selected_id and item.get("userId") == target and item.get("id") == selected_id:
                         item["status"] = "answered"
+                        item["answeredAt"] = datetime.now(timezone.utc).isoformat()
+                        item["reply"] = message
                 record_admin_action(data, str(admin["id"]), "feedback_reply", target, {"messageLength": len(message)})
                 write_data(data)
                 self.send_json(200, {"ok": True})
+            elif path == "/admin/feedback/status":
+                admin = require_admin(self)
+                message_id = str(payload.get("messageId", ""))
+                status = str(payload.get("status", ""))
+                if status not in ("new", "closed"):
+                    raise ValueError("Invalid message status")
+                data = read_data()
+                item = next((entry for entry in data.get("feedback_messages", []) if entry.get("id") == message_id), None)
+                if not item:
+                    raise ValueError("Message not found")
+                item["status"] = status
+                record_admin_action(data, str(admin["id"]), "feedback_status", str(item["userId"]), {"messageId": message_id, "status": status})
+                write_data(data)
+                self.send_json(200, {"ok": True, "status": status})
             elif path == "/admin/admins":
                 admin = require_admin(self)
                 target_id = str(payload.get("telegramId", "")).strip()

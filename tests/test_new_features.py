@@ -8,6 +8,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from unittest.mock import patch
 from datetime import date, datetime, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +45,42 @@ class NewFeatureTests(unittest.TestCase):
         secret = hmac.new(b"WebAppData", os.environ["BOT_TOKEN"].encode(), hashlib.sha256).digest()
         values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
         return urllib.parse.urlencode(values)
+
+    def test_admin_inbox_counts_and_reply(self):
+        old_admin = os.environ.get("ADMIN_TELEGRAM_ID")
+        os.environ["ADMIN_TELEGRAM_ID"] = "999"
+        try:
+            data = app.read_data()
+            data["users"]["101"] = {"telegramId": "101", "firstName": "Аня", "chart": {"birthDate": "1990-01-01"}}
+            app.write_data(data)
+            with patch.object(app, "telegram_api", return_value={"ok": True}):
+                status, _ = self.request("/api/feedback", 101, {"message": "Помогите с картой"})
+                self.assertEqual(status, 200)
+                status, stats = self.request("/admin/stats", 999)
+                self.assertEqual((stats["totalUsers"], stats["withChart"], stats["newMessages"]), (1, 1, 1))
+                status, inbox = self.request("/admin/feedback", 999)
+                self.assertEqual(inbox["messages"][0]["firstName"], "Аня")
+                message_id = inbox["messages"][0]["id"]
+                status, _ = self.request("/admin/feedback", 101)
+                self.assertEqual(status, 403)
+                status, _ = self.request("/admin/feedback", 999, {"userId": "101", "messageId": message_id, "message": "Ответ"})
+                self.assertEqual(status, 200)
+                status, inbox = self.request("/admin/feedback", 999)
+                self.assertEqual(inbox["messages"][0]["status"], "answered")
+                self.assertEqual(inbox["messages"][0]["reply"], "Ответ")
+                status, _ = self.request("/api/bot-feedback", payload={"userId": "101", "message": "Вопрос из бота"})
+                self.assertEqual(status, 403)
+                status, _ = self.request("/api/bot-feedback", payload={"userId": "101", "message": "Вопрос из бота"}, extra_headers={"X-Bot-Token": os.environ["BOT_TOKEN"]})
+                self.assertEqual(status, 200)
+                status, stats = self.request("/admin/stats", 999)
+                self.assertEqual(stats["newMessages"], 1)
+                status, _ = self.request("/admin/feedback/status", 999, {"messageId": message_id, "status": "closed"})
+                self.assertEqual(status, 200)
+                status, actions = self.request("/admin/actions", 999)
+                self.assertEqual(actions["actions"][0]["action"], "feedback_status")
+        finally:
+            if old_admin is None: os.environ.pop("ADMIN_TELEGRAM_ID", None)
+            else: os.environ["ADMIN_TELEGRAM_ID"] = old_admin
 
     def request(self, path, user_id=None, payload=None, method=None, extra_headers=None):
         headers = {"Content-Type": "application/json"}

@@ -112,7 +112,7 @@ YANDEXGPT_MAX_TOKENS=1800
 
 Укажите в Railway Variables `ADMIN_TELEGRAM_ID` — числовой Telegram ID главного администратора. Откройте `/admin` внутри Telegram Mini App или отправьте боту `/admin`. Каждый admin API-запрос проверяет подписанный `X-Telegram-Init-Data`; одного знания URL недостаточно. После входа главный администратор может добавить другие ID в разделе «Администраторы». Для нескольких статически заданных администраторов можно использовать `ADMIN_TELEGRAM_IDS=111,222`.
 
-Доступные endpoints: `GET /admin/stats`, `GET /admin/users`, `POST /admin/set-vip`, `GET/POST /admin/feedback`. Сообщения пользователей отправляются через `POST /api/feedback` и пересылаются администратору ботом. Для PostgreSQL предусмотрены сущности `admin_actions` и `feedback_messages`; текущий MVP сохраняет их в `astro_data.json` до миграции storage.
+Панель показывает общее число пользователей, активность за 7 дней, созданные карты, VIP, новые обращения и приглашения на совместимость. Доступны поиск пользователей, выдача и снятие VIP, ответы через бота, закрытие обращений, журнал действий и управление администраторами. Сообщения поступают из формы профиля и обычных личных сообщений боту. Основные endpoints: `GET /admin/stats`, `GET /admin/users`, `GET/POST /admin/feedback`, `POST /admin/feedback/status`, `GET /admin/actions`, `POST /admin/set-vip`. В Railway данные хранятся через настроенный `DATABASE_URL`.
 
 Рекомендуемая схема PostgreSQL:
 

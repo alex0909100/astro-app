@@ -31,13 +31,6 @@ router = Router()
 WEB_APP_URL = os.environ["WEB_APP_URL"]
 MONTHLY_STARS = int(os.getenv("MONTHLY_STARS", "300"))
 APP_API_URL = os.getenv("APP_API_URL", "http://127.0.0.1:8000")
-ADMIN_TELEGRAM_IDS = {
-    value.strip() for value in (
-        os.getenv("ADMIN_TELEGRAM_ID", "") + "," + os.getenv("ADMIN_TELEGRAM_IDS", "")
-    ).split(",") if value.strip()
-}
-
-
 def app_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="Открыть Astro App ✦", web_app=WebAppInfo(url=WEB_APP_URL))
@@ -108,7 +101,8 @@ async def start(message: Message, command: CommandObject) -> None:
 @router.message(Command("admin"))
 async def admin(message: Message) -> None:
     await register_bot_user(message)
-    if not ADMIN_TELEGRAM_IDS or str(message.from_user.id) not in ADMIN_TELEGRAM_IDS:
+    from app import admin_ids
+    if str(message.from_user.id) not in admin_ids():
         await message.answer("Доступ запрещён.")
         return
     await message.answer("Админ-панель Astro App:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
@@ -169,6 +163,24 @@ async def successful_payment(message: Message) -> None:
         "Подписка активирована. Вернитесь в приложение для доступа к отчётам.",
         reply_markup=app_keyboard(),
     )
+
+
+@router.message(F.chat.type == "private", F.text)
+async def receive_support_message(message: Message) -> None:
+    if not message.from_user or message.text.startswith("/"):
+        return
+    await register_bot_user(message)
+    request = urllib.request.Request(
+        f"{APP_API_URL}/api/bot-feedback",
+        data=json.dumps({"userId": str(message.from_user.id), "message": message.text}).encode(),
+        headers={"Content-Type": "application/json", "X-Bot-Token": os.environ["BOT_TOKEN"]},
+    )
+    try:
+        await asyncio.to_thread(lambda: urllib.request.urlopen(request, timeout=10).close())
+    except (OSError, ValueError):
+        await message.answer("Не удалось доставить сообщение. Попробуйте позже.")
+        return
+    await message.answer("Сообщение передано администратору. Ответ придёт сюда.")
 
 
 async def configure_bot(bot: Bot) -> None:
