@@ -1069,7 +1069,10 @@ def tarot_ai_interpretation(spread: dict) -> tuple[str, bool]:
         }}, ensure_ascii=False)
         + "\nДай содержательную интерпретацию по правилам модуля TAROT."
     )
-    return cache_ai_text(cache_key, AI_SYSTEM_PROMPT, user_prompt)
+    try:
+        return cache_ai_text(cache_key, AI_SYSTEM_PROMPT, user_prompt)
+    except (ValueError, OSError):
+        return "\n\n".join(card["interpretation"] for card in spread["cards"]) + "\n\n" + spread["summary"], False
 
 
 def ai_forecast(chart: dict, period: str, user_name: str = "") -> dict:
@@ -1358,7 +1361,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/admin", "/admin/"):
             self.send_file(STATIC / "admin.html")
         else:
-            relative = "index.html" if path == "/" else path.removeprefix("/")
+            relative = "index.html" if path == "/" else urllib.parse.unquote(path.removeprefix("/"))
             file_path = (STATIC / relative).resolve()
             if file_path.is_file() and STATIC.resolve() in file_path.parents:
                 self.send_file(file_path)
