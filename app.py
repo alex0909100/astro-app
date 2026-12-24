@@ -8,6 +8,7 @@ import mimetypes
 import os
 import random
 import secrets
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,6 +16,8 @@ from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
+from zoneinfo import ZoneInfo
+from timezonefinder import timezone_at
 import storage
 import destiny_matrix
 
@@ -27,6 +30,9 @@ ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
 DATA_FILE = ROOT / "astro_data.json"
 DATA_LOCK = Lock()
+GEOCODER_LOCK = Lock()
+GEOCODER_CACHE: dict[str, list[dict]] = {}
+GEOCODER_LAST_CALL = 0.0
 ADMIN_LOGIN_LOCK = Lock()
 ADMIN_LOGIN_ATTEMPTS: dict[str, tuple[int, float]] = {}
 DISCLAIMER = "Вся информация носит развлекательный характер и не является профессиональной консультацией."
@@ -95,6 +101,7 @@ ASPECT_MEANINGS = {
     "соединение": "Две силы работают одновременно и усиливают друг друга; важно направлять их в одну цель.",
     "квадрат": "Есть внутреннее трение: результат появляется, когда человек переводит напряжение в конкретное действие.",
     "оппозиция": "Требуется баланс между двумя полюсами и умение учитывать как себя, так и другого.",
+    "секстиль": "Есть возможность сотрудничества двух тем; она раскрывается через осознанное действие.",
 }
 TAROT_DISCLAIMER = "Карты Таро — инструмент для размышления, а не окончательный приговор. Всё в ваших руках."
 LUNAR_SIGNS = ["Овен", "Телец", "Близнецы", "Рак", "Лев", "Дева", "Весы", "Скорпион", "Стрелец", "Козерог", "Водолей", "Рыбы"]
@@ -804,42 +811,128 @@ def validate_telegram_init_data(init_data: str) -> dict:
     return json.loads(values["user"]) if values.get("user") else {}
 
 
-def coordinates_for(place: str, payload: dict) -> tuple[float, float]:
-    if "latitude" in payload and "longitude" in payload:
-        return float(payload["latitude"]), float(payload["longitude"])
-    known = {
-        "москва": (55.7558, 37.6173), "санкт-петербург": (59.9343, 30.3351),
-        "тамбов": (52.7212, 41.4523), "киев": (50.4501, 30.5234),
-    }
-    return known.get(place.lower(), (55.7558, 37.6173))
+def geocode_city(query: str) -> list[dict]:
+    """Explicit city search; cached and serialized for the public Nominatim rate limit."""
+    global GEOCODER_LAST_CALL
+    name = query.strip()[:120]
+    if len(name) < 2:
+        raise ValueError("Укажите название города")
+    key = name.casefold()
+    with GEOCODER_LOCK:
+        if key in GEOCODER_CACHE:
+            return GEOCODER_CACHE[key]
+        pause = 1.1 - (time.monotonic() - GEOCODER_LAST_CALL)
+        if pause > 0:
+            time.sleep(pause)
+        params = urllib.parse.urlencode({"q": name, "format": "jsonv2", "limit": 5, "addressdetails": 1, "accept-language": "ru"})
+        request = urllib.request.Request(
+            f"https://nominatim.openstreetmap.org/search?{params}",
+            headers={"User-Agent": "astrologNm_bot/1.0 (https://astro-app-production-5d0c.up.railway.app; Telegram @astrologNm_bot)"},
+        )
+        GEOCODER_LAST_CALL = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                raw = json.loads(response.read())
+        except (OSError, ValueError) as error:
+            raise ValueError("Сервис поиска городов недоступен. Повторите поиск позже") from error
+        results = []
+        for item in raw:
+            lat, lon = float(item["lat"]), float(item["lon"])
+            zone = timezone_at(lng=lon, lat=lat)
+            if zone:
+                results.append({"name": item["display_name"], "latitude": lat, "longitude": lon, "timezone": zone})
+        GEOCODER_CACHE[key] = results
+        if len(GEOCODER_CACHE) > 200:
+            GEOCODER_CACHE.pop(next(iter(GEOCODER_CACHE)))
+        return results
 
 
-def swiss_positions(payload: dict, latitude: float, longitude: float) -> tuple[list[dict], dict]:
+def birth_location(payload: dict, time_known: bool) -> tuple[float | None, float | None, str | None]:
+    if not time_known:
+        return None, None, None
+    if payload.get("latitude") in (None, "") or payload.get("longitude") in (None, ""):
+        raise ValueError("Найдите и выберите город рождения перед расчётом карты")
+    try:
+        latitude, longitude = float(payload["latitude"]), float(payload["longitude"])
+    except (TypeError, ValueError) as error:
+        raise ValueError("Некорректные координаты города") from error
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        raise ValueError("Координаты города вне допустимого диапазона")
+    zone = timezone_at(lng=longitude, lat=latitude)
+    if not zone:
+        raise ValueError("Не удалось определить часовой пояс города")
+    return latitude, longitude, zone
+
+
+def birth_utc(payload: dict, zone_name: str | None) -> datetime:
+    try:
+        local = datetime.strptime(f"{payload['birthDate']} {payload.get('birthTime') or '12:00'}", "%Y-%m-%d %H:%M")
+    except (KeyError, ValueError) as error:
+        raise ValueError("Проверьте дату и время рождения") from error
+    if not payload.get("birthTime"):
+        return local.replace(tzinfo=timezone.utc)
+    zone = ZoneInfo(zone_name)
+    candidates = []
+    for fold in (0, 1):
+        candidate = local.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
+        if candidate.astimezone(zone).replace(tzinfo=None) == local:
+            candidates.append(candidate)
+    if not candidates:
+        raise ValueError("Это местное время не существовало из-за перевода часов. Уточните время рождения")
+    if len(candidates) == 2 and candidates[0] != candidates[1]:
+        selected = str(payload.get("birthFold", ""))
+        if selected not in ("0", "1"):
+            raise ValueError("Время рождения неоднозначно из-за перевода часов. Выберите первый или второй час")
+        return candidates[int(selected)]
+    return candidates[0]
+
+
+def calculate_aspects(positions: list[dict]) -> list[dict]:
+    definitions = (("соединение", 0, 8), ("секстиль", 60, 4), ("квадрат", 90, 6), ("тригон", 120, 6), ("оппозиция", 180, 8))
+    aspects = []
+    for index, first in enumerate(positions):
+        for second in positions[index + 1:]:
+            separation = abs((first["longitude"] - second["longitude"] + 180) % 360 - 180)
+            for name, angle, max_orb in definitions:
+                orb = abs(separation - angle)
+                if orb <= max_orb:
+                    aspects.append({"first": first["name"], "second": second["name"], "type": name, "orb": round(orb, 2)})
+                    break
+    return sorted(aspects, key=lambda aspect: aspect["orb"])
+
+
+def swiss_positions(moment_utc: datetime, latitude: float | None, longitude: float | None, time_known: bool) -> tuple[list[dict], dict | None]:
     if swe is None:
-        return [], {}
-    time_known = bool(payload.get("birthTime"))
-    parsed = datetime.fromisoformat(f"{payload['birthDate']}T{payload.get('birthTime') or '12:00'}")
-    julian = swe.julday(parsed.year, parsed.month, parsed.day, parsed.hour + parsed.minute / 60)
+        raise ValueError("Для точного расчёта карты нужны Swiss Ephemeris")
+    julian = swe.julday(moment_utc.year, moment_utc.month, moment_utc.day, moment_utc.hour + moment_utc.minute / 60 + moment_utc.second / 3600)
     planet_ids = [swe.SUN, swe.MOON, swe.MERCURY, swe.VENUS, swe.MARS, swe.JUPITER, swe.SATURN, swe.URANUS, swe.NEPTUNE, swe.PLUTO]
     positions = []
     for name, planet_id in zip(PLANETS, planet_ids):
         if not time_known and name == "Луна":
             continue
-        values, _ = swe.calc_ut(julian, planet_id)
+        values, _ = swe.calc_ut(julian, planet_id, swe.FLG_SWIEPH | swe.FLG_SPEED)
         longitude_value = values[0] % 360
         positions.append({
-            "name": name, "sign": SIGNS[int(longitude_value // 30)][0],
+            "name": name, "sign": LUNAR_SIGNS[int(longitude_value // 30)],
             "degree": round(longitude_value % 30, 2), "longitude": round(longitude_value, 4),
             "house": None, "retrograde": values[3] < 0,
             "meaning": PLANET_MEANINGS[name],
         })
     if not time_known:
-        return positions, {}
-    cusps, angles = swe.houses(julian, latitude, longitude, b"P")
+        return positions, None
+    system_code, system_name = b"P", "Placidus"
+    try:
+        cusps, angles = swe.houses(julian, latitude, longitude, system_code)
+    except swe.Error:
+        system_code, system_name = b"W", "Whole Sign"
+        cusps, angles = swe.houses(julian, latitude, longitude, system_code)
+    obliquity = swe.calc_ut(julian, swe.ECL_NUT)[0][0]
     for item in positions:
-        item["house"] = int(((item["longitude"] - angles[0]) % 360) // 30) + 1
+        planet_id = planet_ids[PLANETS.index(item["name"])]
+        values, _ = swe.calc_ut(julian, planet_id, swe.FLG_SWIEPH | swe.FLG_SPEED)
+        item["house"] = max(1, min(12, int(swe.house_pos(angles[2], latitude, obliquity, (values[0], values[1]), system_code))))
         item["houseMeaning"] = HOUSE_MEANINGS[item["house"]]
-    return positions, {"ascendant": round(angles[0], 4), "mc": round(angles[1], 4), "system": "Placidus"}
+    return positions, {"ascendant": round(angles[0], 4), "mc": round(angles[1], 4), "system": system_name, "cusps": [round(value, 4) for value in cusps]}
 
 
 def build_interpretation(positions: list[dict], path: int, sign: str, matrix: dict[str, int], aspects: list[dict]) -> dict:
@@ -892,36 +985,16 @@ def build_interpretation(positions: list[dict], path: int, sign: str, matrix: di
 def calculate(payload: dict) -> dict:
     parsed = date.fromisoformat(payload["birthDate"])
     place = payload.get("placeName", "Не указан").strip() or "Не указан"
-    sign = zodiac(parsed.month, parsed.day)
-    latitude, geo_longitude = coordinates_for(place, payload)
-    seed = f"{payload['birthDate']}|{payload.get('birthTime', '')}|{place}"
-    positions = []
-    for index, planet in enumerate(PLANETS):
-        planet_longitude = degree(f"{seed}|{planet}")
-        positions.append({
-            "name": planet,
-            "sign": SIGNS[int(planet_longitude // 30)][0],
-            "degree": round(planet_longitude % 30, 2),
-            "longitude": planet_longitude,
-            "house": (int(planet_longitude // 30) % 12) + 1,
-            "retrograde": index in (6, 7, 8, 9),
-            "meaning": PLANET_MEANINGS[planet],
-            "houseMeaning": HOUSE_MEANINGS[(int(planet_longitude // 30) % 12) + 1],
-        })
-    swiss, swiss_houses = swiss_positions(payload, latitude, geo_longitude)
-    calculation_mode = "swiss-ephemeris" if swiss else "demo-fallback"
-    if swiss:
-        positions = swiss
-    aspects = [
-        {"first": "Солнце", "second": "Луна", "type": "тригон", "orb": 2.4},
-        {"first": "Венера", "second": "Марс", "type": "соединение", "orb": 1.8},
-    ]
+    time_known = bool(payload.get("birthTime"))
+    latitude, geo_longitude, zone_name = birth_location(payload, time_known)
+    moment_utc = birth_utc(payload, zone_name)
+    positions, swiss_houses = swiss_positions(moment_utc, latitude, geo_longitude, time_known)
+    sign = positions[0]["sign"]
+    aspects = calculate_aspects(positions) if time_known else []
     path = life_path(payload["birthDate"])
     matrix = matrix_for(payload["birthDate"])
-    time_known = bool(payload.get("birthTime"))
     if not time_known:
-        aspects = []
-        detailed = {"sections": [{"title": "Карта без времени рождения", "text": "Показаны только положения планет, которые можно оценить по дате. Луна, дома и Асцендент требуют точного времени рождения."}], "aspects": [], "actions": ["Уточните время рождения, если хотите открыть дома и Асцендент."]}
+        detailed = {"sections": [{"title": "Карта без времени рождения", "text": "Планеты показаны на 12:00 UTC выбранной даты. Луна, дома, Асцендент и аспекты требуют точного времени рождения; знак Солнца возле границы знаков может измениться в течение суток."}], "aspects": [], "actions": ["Уточните время рождения, если хотите открыть дома и Асцендент."]}
     else:
         detailed = build_interpretation(positions, path, sign, matrix, aspects)
     return {
@@ -935,13 +1008,15 @@ def calculate(payload: dict) -> dict:
         "houseMeanings": HOUSE_MEANINGS,
         "houses": swiss_houses if time_known else None,
         "timeKnown": time_known,
-        "coordinates": {"latitude": latitude, "longitude": geo_longitude},
+        "coordinates": {"latitude": latitude, "longitude": geo_longitude} if time_known else None,
+        "birthTimezone": zone_name,
+        "birthUtc": moment_utc.isoformat(timespec="minutes") if time_known else None,
         "interpretation": detailed["sections"][0]["text"],
         "interpretationSections": detailed["sections"],
         "interpretationAspects": detailed["aspects"],
         "practicalActions": detailed["actions"],
         "disclaimer": DISCLAIMER,
-        "calculationMode": calculation_mode,
+        "calculationMode": "swiss-ephemeris",
     }
 
 
@@ -1609,11 +1684,7 @@ class Handler(BaseHTTPRequestHandler):
                 write_data(data)
                 self.send_json(200, {"ok": True})
             elif path == "/api/geocode":
-                query = urllib.parse.quote(payload.get("query", ""))
-                request = urllib.request.Request(f"https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q={query}", headers={"User-Agent": "astro-app-local/1.0"})
-                with urllib.request.urlopen(request, timeout=5) as response:
-                    result = json.loads(response.read())
-                self.send_json(200, {"results": result})
+                self.send_json(200, {"results": geocode_city(str(payload.get("query", "")))})
             elif path == "/admin/set-vip":
                 admin = require_admin(self)
                 target = str(payload.get("userId", "")).strip()

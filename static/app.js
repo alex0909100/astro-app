@@ -38,10 +38,37 @@ $("#explore-sheet").addEventListener("click", (event) => { if (event.target.id =
 $("#hero-chart-button").addEventListener("click", () => { if (state.chart) showView("chart"); else $("#form-card").scrollIntoView({behavior:"smooth", block:"start"}); });
 $("#profile-button").addEventListener("click", () => showView("profile"));
 $("#daily-card").addEventListener("click", () => showView("daily"));
+const birthForm = $("#birth-form");
+birthForm.elements.placeName.addEventListener("input", () => { birthForm.elements.latitude.value = ""; birthForm.elements.longitude.value = ""; $("#city-results").replaceChildren(); });
+birthForm.elements.birthTime.addEventListener("input", () => { $("#birth-fold-label").classList.add("hidden"); birthForm.elements.birthFold.value = ""; });
+async function searchBirthCity() {
+  const query = birthForm.elements.placeName.value.trim();
+  const target = $("#city-results");
+  if (query.length < 2) { target.textContent = "Введите название города."; return false; }
+  const button = $("#search-city"); button.disabled = true; target.textContent = "Ищем город…";
+  try {
+    const response = await apiFetch("/api/geocode", {method:"POST", body:JSON.stringify({query})});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Не удалось найти город");
+    if (!data.results.length) { target.textContent = "Город не найден. Уточните название или страну."; return false; }
+    target.innerHTML = `<p>Выберите место рождения:</p>${data.results.map((item,index) => `<button type="button" class="city-result" data-city-index="${index}">${escapeHtml(item.name)}<small>${escapeHtml(item.timezone)}</small></button>`).join("")}`;
+    target.querySelectorAll("[data-city-index]").forEach(option => option.addEventListener("click", () => {
+      const selected = data.results[Number(option.dataset.cityIndex)];
+      birthForm.elements.placeName.value = selected.name;
+      birthForm.elements.latitude.value = selected.latitude;
+      birthForm.elements.longitude.value = selected.longitude;
+      target.textContent = `Выбрано: ${selected.name} · ${selected.timezone}`;
+    }));
+    return true;
+  } catch (error) { target.textContent = error.message; return false; }
+  finally { button.disabled = false; }
+}
+$("#search-city").addEventListener("click", searchBirthCity);
 $("#birth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector("button");
+  const button = event.currentTarget.querySelector('button[type="submit"]');
   const payload = Object.fromEntries(new FormData(event.currentTarget).entries());
+  if (payload.birthTime && !payload.latitude) { await searchBirthCity(); return; }
   payload.userId = state.userId;
   button.disabled = true; button.innerHTML = "Считаем карту <span>✦</span>";
   try {
@@ -58,7 +85,7 @@ $("#birth-form").addEventListener("submit", async (event) => {
     }
     localStorage.setItem("astroChart", JSON.stringify(state.chart));
     await track("chart_created"); renderChart(); showView(inviteToken ? "invite" : "chart");
-  } catch (error) { alert(error.message); } finally { button.disabled = false; button.innerHTML = "Построить карту <span>→</span>"; }
+  } catch (error) { if (error.message.includes("неоднозначно")) $("#birth-fold-label").classList.remove("hidden"); alert(error.message); } finally { button.disabled = false; button.innerHTML = "Построить карту <span>→</span>"; }
 });
 
 function showView(view) {
@@ -234,7 +261,7 @@ function renderChart() {
   const target = $("#view-chart");
   if (!state.chart) { target.innerHTML = `<div class="empty card"><h2>Карта ещё не построена</h2><p>Заполните данные рождения на главной.</p><button class="primary-button" onclick="showView('home')">К форме рождения</button></div>`; return; }
   const planets = state.chart.planets.map((planet) => `<details class="planet-details"><summary class="planet-row"><span>${planet.name}${planet.retrograde ? " ℞" : ""}</span><strong>${planet.sign}</strong><em>${planet.degree.toFixed(1)}°${planet.house ? ` · дом ${planet.house}` : ''}</em></summary><p><b>Что означает:</b> ${escapeHtml(planet.meaning)}</p>${planet.houseMeaning ? `<p><b>Тема дома:</b> ${escapeHtml(planet.houseMeaning)}</p>` : ''}</details>`).join("");
-  const aspectMeanings = {соединение:'Темы усиливают друг друга.', тригон:'Темам легче взаимодействовать.', квадрат:'Между темами может ощущаться напряжение.', оппозиция:'Полезно искать баланс между двумя полюсами.'};
+  const aspectMeanings = {соединение:'Темы усиливают друг друга.', секстиль:'Темы могут поддерживать друг друга при осознанном действии.', тригон:'Темам легче взаимодействовать.', квадрат:'Между темами может ощущаться напряжение.', оппозиция:'Полезно искать баланс между двумя полюсами.'};
   const aspects = state.chart.aspects.map((aspect) => `<details class="planet-details"><summary class="aspect-row"><span>${escapeHtml(aspect.first)} — ${escapeHtml(aspect.second)}</span><strong>${escapeHtml(aspect.type)}</strong><em>${escapeHtml(aspect.orb)}°</em></summary><p>${escapeHtml(aspectMeanings[aspect.type] || 'Связь двух тем карты.')}</p></details>`).join("");
   const sections = (state.chart.interpretationSections || []).map((section) => `<article class="interpretation-section"><h3>${escapeHtml(section.title)}</h3><p>${escapeHtml(section.text)}</p></article>`).join("");
   const actions = (state.chart.practicalActions || []).map((action) => `<li>${escapeHtml(action)}</li>`).join("");
